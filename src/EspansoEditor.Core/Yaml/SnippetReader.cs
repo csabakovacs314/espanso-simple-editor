@@ -34,7 +34,7 @@ internal static partial class SnippetReader
     [GeneratedRegex(@"^\w+$")]
     private static partial Regex VarNameRegex();
 
-    public static Snippet Read(YamlMappingNode node, MatchFile file)
+    public static Snippet Read(YamlMappingNode node, MatchFile file, bool detectJira = true)
     {
         var s = new Snippet { File = file };
         string? reason = null;
@@ -61,7 +61,8 @@ internal static partial class SnippetReader
                     Advanced("uses " + Friendly[key]);
                     break;
                 case "trigger":
-                    if (v is YamlScalarNode { Value: { } t }) s.Triggers.Add(t);
+                    if (v is YamlScalarNode tn && IsNull(tn)) Advanced("has an empty trigger");
+                    else if (v is YamlScalarNode { Value: { } t }) s.Triggers.Add(t);
                     else Advanced("has an unusual trigger");
                     break;
                 case "triggers":
@@ -70,19 +71,20 @@ internal static partial class SnippetReader
                     else Advanced("has an unusual trigger list");
                     break;
                 case "replace":
-                    if (v is YamlScalarNode { Value: { } r }) replace = r;
+                    // "replace: null", "replace: ~" and "replace:" are YAML's empty value, not the text "null".
+                    if (v is YamlScalarNode { Value: { } r } rn) replace = IsNull(rn) ? "" : r;
                     else Advanced("has a replacement that is not plain text");
                     break;
                 case "html":
-                    if (v is YamlScalarNode { Value: { } h }) html = h;
+                    if (v is YamlScalarNode { Value: { } h } hn) html = IsNull(hn) ? "" : h;
                     else Advanced("has unusual formatted text");
                     break;
                 case "form":
-                    if (v is YamlScalarNode { Value: { } f }) form = f;
+                    if (v is YamlScalarNode { Value: { } f } fn) form = IsNull(fn) ? "" : f;
                     else Advanced("has an unusual form");
                     break;
                 case "label":
-                    if (v is YamlScalarNode { Value: { } l }) s.Label = l;
+                    if (v is YamlScalarNode { Value: { } l } ln) s.Label = IsNull(ln) ? "" : l;
                     else Advanced("has an unusual description");
                     break;
                 case "word":
@@ -118,19 +120,28 @@ internal static partial class SnippetReader
         {
             try
             {
+                var order = new List<string>();
                 if (html != null)
                 {
-                    s.Body = RichText.FromHtml(ReadReplace(html, vars))
+                    var htmlRuns = ReadReplace(html, vars, order);
+                    s.Body = RichText.FromHtml(htmlRuns)
                              ?? throw new AdvancedException("uses HTML this editor cannot show (only bold, italic, code, headings and lists)");
+                    // Edited bodies keep the user's own paragraph style (<p> or <div>).
+                    s.HtmlParagraphTag = RichText.HtmlParagraphTag(htmlRuns);
                     s.Format = SnippetFormat.Html;
+                    s.VarOrder = order;
+                    // Kept so an unchanged body is written back exactly as the user wrote it.
+                    s.OriginalHtml = html;
+                    s.OriginalHtmlKey = s.HtmlKey();
                 }
                 else
                 {
                     s.Body = form != null
                         ? ReadForm(form, vars)
-                        : ReadReplace(replace!, vars);
+                        : ReadReplace(replace!, vars, order);
+                    s.VarOrder = order;
                     // Text written in the Markdown style Jira Cloud understands opens as formatted text.
-                    if (RichText.LooksLikeMarkdown(s.Body)) s.Format = SnippetFormat.Jira;
+                    if (detectJira && RichText.LooksLikeMarkdown(s.Body)) s.Format = SnippetFormat.Jira;
                 }
             }
             catch (AdvancedException ex)
@@ -147,6 +158,11 @@ internal static partial class SnippetReader
         }
         return s;
     }
+
+    /// <summary>A plain null, ~ or empty value: YAML's "nothing", which Espanso reads as no value at all.</summary>
+    private static bool IsNull(YamlScalarNode n) =>
+        n.Style is YamlDotNet.Core.ScalarStyle.Plain or YamlDotNet.Core.ScalarStyle.Any
+        && n.Value is null or "" or "~" or "null" or "Null" or "NULL";
 
     private static bool TryBool(YamlNode v, out bool value)
     {
@@ -176,7 +192,8 @@ internal static partial class SnippetReader
         return BodyText.Normalize(runs);
     }
 
-    private static List<Run> ReadReplace(string replace, YamlSequenceNode? varsNode)
+    /// <param name="order">Receives the local variable names in declared order.</param>
+    private static List<Run> ReadReplace(string replace, YamlSequenceNode? varsNode, List<string>? order = null)
     {
         var locals = new Dictionary<string, Run>();
         if (varsNode != null)
@@ -186,6 +203,7 @@ internal static partial class SnippetReader
                 if (item is not YamlMappingNode vm) throw new AdvancedException("has an unusual variable");
                 var spec = ReadVar(vm);
                 if (!locals.TryAdd(spec.VarName!, spec)) throw new AdvancedException("defines the same variable twice");
+                order?.Add(spec.VarName!);
             }
         }
 

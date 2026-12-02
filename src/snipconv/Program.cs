@@ -1,4 +1,5 @@
 using EspansoEditor.Core.Model;
+using EspansoEditor.Core.Saving;
 using EspansoEditor.Core.Yaml;
 
 // snipconv: read-only checker for the editor's conversion.
@@ -17,6 +18,22 @@ if (args.Length < 2 || args[0] is not ("check" or "resave"))
 }
 
 var target = args[1];
+var resave = args[0] == "resave";
+if (resave)
+{
+    // resave works on one file and never writes over it.
+    if (args.Length < 3 || !File.Exists(target))
+    {
+        Console.Error.WriteLine("resave needs a .yml file and a different output file: snipconv resave <.yml file> <output .yml file>");
+        return 2;
+    }
+    if (Resave.CheckOutput(target, args[2]) is { } bad)
+    {
+        Console.Error.WriteLine(bad);
+        return 2;
+    }
+}
+
 var files = new List<MatchFile>();
 IReadOnlySet<string> globals;
 if (Directory.Exists(target))
@@ -29,7 +46,7 @@ if (Directory.Exists(target))
 }
 else if (File.Exists(target))
 {
-    var f = MatchFileParser.Parse(Path.GetFullPath(target), Path.GetFileName(target), File.ReadAllBytes(target), false);
+    var f = MatchFileParser.Load(Path.GetFullPath(target), Path.GetFileName(target), false);
     files.Add(f);
     globals = f.GlobalVarNames;
 }
@@ -57,14 +74,18 @@ foreach (var f in files)
             Console.WriteLine($"     {string.Join(" ", s.Triggers),-14} {Trim(s.PreviewLine, 50)}{extra}");
         }
     }
-    if (f.IsReadOnly) continue;
+    if (f.IsReadOnly)
+    {
+        if (resave) Console.WriteLine("   Not written: the file is read-only in the editor.");
+        continue;
+    }
 
     // Re-save every editable snippet in memory and check it reads back identically.
     foreach (var s in f.Snippets.Where(s => !s.IsAdvanced)) s.IsDirty = true;
-    string newText;
+    RewriteResult rewrite;
     try
     {
-        newText = FileRewriter.Rewrite(f, globals);
+        rewrite = FileRewriter.RewriteWithInfo(f, globals);
     }
     catch (Exception ex)
     {
@@ -72,7 +93,8 @@ foreach (var f in files)
         failures++;
         continue;
     }
-    var problem = Verifier.Verify(f, newText);
+    var newText = rewrite.Text;
+    var problem = Verifier.Verify(f, newText, rewrite.Reemitted);
     var oldLines = f.Text.Split('\n');
     var newLines = newText.Split('\n');
     var changed = CountChangedLines(oldLines, newLines);
@@ -82,10 +104,11 @@ foreach (var f in files)
     if (problem != null) failures++;
     if (changed > 0) ShowDiff(oldLines, newLines, 12);
 
-    if (args[0] == "resave" && args.Length >= 3)
+    if (resave)
     {
-        File.WriteAllText(args[2], f.Newline == "\n" ? newText : newText.Replace("\n", f.Newline));
-        Console.WriteLine($"   Written to {args[2]}");
+        // Only a version that passed the check is written, with the input's line endings and byte-order mark.
+        var why = Resave.Write(f, rewrite, problem, target, args[2]);
+        Console.WriteLine(why == null ? $"   Written to {args[2]}" : $"   Not written: {why}");
     }
 }
 

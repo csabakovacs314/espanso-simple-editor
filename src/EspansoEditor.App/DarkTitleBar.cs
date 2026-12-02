@@ -4,7 +4,7 @@ using System.Windows.Interop;
 
 namespace EspansoEditor.App;
 
-/// <summary>Asks Windows for a dark title bar, to match the dark window (Windows 10 20H1 and later, Windows 11).</summary>
+/// <summary>Asks Windows for a dark title bar, to match the dark window (Windows 10 20H1 and later, Windows 11). Not in high contrast.</summary>
 internal static class DarkTitleBar
 {
     private const int UseImmersiveDarkMode = 20;
@@ -15,6 +15,8 @@ internal static class DarkTitleBar
 
     public static void Apply(Window window)
     {
+        // High contrast: Windows draws the title bar in the theme's own colours.
+        if (App.HighContrast) return;
         window.SourceInitialized += (_, _) =>
         {
             try

@@ -58,7 +58,9 @@ public sealed class EspansoConfig
 
         var cfg = new EspansoConfig(configDir, matchDir);
         var packagesDir = Path.Combine(matchDir, "packages") + Path.DirectorySeparatorChar;
-        var paths = Directory.EnumerateFiles(matchDir, "*", SearchOption.AllDirectories)
+        // Folders that cannot be listed are skipped rather than stopping the load.
+        var walk = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = 0 };
+        var paths = Directory.EnumerateFiles(matchDir, "*", walk)
             .Where(IsMatchFileName)
             .Select(p => (Path: p, Rel: Path.GetRelativePath(matchDir, p), IsPackage: p.StartsWith(packagesDir, StringComparison.OrdinalIgnoreCase)))
             .OrderBy(x => x.IsPackage)
@@ -66,11 +68,8 @@ public sealed class EspansoConfig
             .ThenBy(x => Path.GetFileNameWithoutExtension(x.Rel).Equals("base", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(x => x.Rel, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var p in paths)
-        {
-            var bytes = System.IO.File.ReadAllBytes(p.Path);
-            cfg.Files.Add(MatchFileParser.Parse(p.Path, p.Rel, bytes, p.IsPackage));
-        }
+        // One file that cannot be read or parsed is shown read-only with the reason; it never stops the load.
+        foreach (var p in paths) cfg.Files.Add(MatchFileParser.Load(p.Path, p.Rel, p.IsPackage));
 
         cfg.GroupDelimiter = cfg.Files.Select(f => f.MarkerDelimiter).FirstOrDefault(d => d != null) ?? "---";
         return cfg;
@@ -84,8 +83,10 @@ public sealed class EspansoConfig
 
     /// <summary>Creates an empty snippet in a file and group. It is dirty until saved.</summary>
     /// <param name="wholeWord">Start with "Only as a whole word" on (Espanso word: true).</param>
+    /// <exception cref="ArgumentException">The file belongs to another configuration (for example one opened before "Change folder").</exception>
     public Snippet NewSnippet(MatchFile file, string group, bool wholeWord = false)
     {
+        RequireOwn(file, nameof(file));
         if (file.IsReadOnly) throw new InvalidOperationException($"{file.RelativePath} is read-only.");
         var s = new Snippet { File = file, Group = group ?? "", IsDirty = true, Word = wholeWord };
         file.Snippets.Add(s);
@@ -126,6 +127,8 @@ public sealed class EspansoConfig
     public void Move(Snippet s, MatchFile target, string group)
     {
         group ??= "";
+        RequireOwn(target, nameof(target));
+        RequireOwn(s.File, nameof(s));
         if (ReferenceEquals(s.File, target) && s.Group == group) return;
         if (target.IsReadOnly) throw new InvalidOperationException($"{target.RelativePath} is read-only.");
         if (s.IsReadOnly) throw new InvalidOperationException("This snippet is read-only.");
@@ -150,15 +153,23 @@ public sealed class EspansoConfig
 
     public void AddGroup(MatchFile file, string name)
     {
+        RequireOwn(file, nameof(file));
         name = name.Trim();
         if (name.Length == 0) throw new ArgumentException("Group name is empty.");
         if (!file.GroupNames.Contains(name)) file.NewGroups.Add(name);
     }
 
-    /// <summary>Re-reads one file from disk, dropping unsaved changes in it.</summary>
+    /// <summary>Changes must go to a file of this configuration; a file from another one would be saved with that one, or never.</summary>
+    private void RequireOwn(MatchFile? file, string param)
+    {
+        if (file == null || !Files.Any(f => ReferenceEquals(f, file)))
+            throw new ArgumentException($"{file?.RelativePath ?? "That file"} is not part of the configuration in {MatchDir}.", param);
+    }
+
+    /// <summary>Re-reads one file from disk, dropping unsaved changes in it. A file that cannot be read comes back read-only.</summary>
     public MatchFile Reload(MatchFile file)
     {
-        var fresh = MatchFileParser.Parse(file.FullPath, file.RelativePath, System.IO.File.ReadAllBytes(file.FullPath), file.IsPackage);
+        var fresh = MatchFileParser.Load(file.FullPath, file.RelativePath, file.IsPackage);
         var i = Files.IndexOf(file);
         if (i >= 0) Files[i] = fresh;
         return fresh;

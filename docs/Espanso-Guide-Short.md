@@ -32,7 +32,7 @@ Espanso normally needs its snippets written in special text files. **Espanso Sim
 
 _Mockup: a Jira template open in the editor._
 
-**Get it:** [Download EspansoSimpleEditor.exe](../dist/small/EspansoSimpleEditor.exe) (under 1 MB, just run it). It needs the free [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) once: on that page pick ".NET Desktop Runtime", Windows x64. If Windows warns about the download, choose "Keep", then "More info", "Run anyway".
+**Get it:** [Download EspansoSimpleEditor.exe](../dist/small/EspansoSimpleEditor.exe) (under 1 MB, just run it). It needs the free [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) once: on that page pick ".NET Desktop Runtime", Windows x64. No admin rights for that? Take the [portable version](../dist/EspansoSimpleEditor-portable.zip) instead (about 57 MB): unzip it and run EspansoSimpleEditor-portable.exe, nothing to install. If Windows warns about the download, choose "Keep", then "More info", "Run anyway".
 
 > **Tip:** If `/jira` fires before you can finish `/jirauao`, open **Triggers…** and click **Whole word only where needed**.
 

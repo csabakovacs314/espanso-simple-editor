@@ -4,6 +4,7 @@
         Title="Trigger settings" Width="640" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
         ShowInTaskbar="False" FontFamily="{StaticResource UiFont}" FontSize="13.5"
         Background="{StaticResource PanelBrush}" Foreground="{StaticResource InkBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
     <StackPanel Margin="24,20,24,20">
         <TextBlock Text="Only as a whole word" Style="{StaticResource SectionTitle}"/>
         <TextBlock Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" LineHeight="20"
@@ -61,4 +62,5 @@
                        Text="Nothing is written until you press Ctrl+S. Each save adds or removes one line per snippet and keeps a backup."/>
         </DockPanel>
     </StackPanel>
+    </ScrollViewer>
 </Window>

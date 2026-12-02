@@ -197,7 +197,8 @@ public sealed class RichTextTests : IDisposable
         s.IsDirty = true;
         var written = FileRewriter.Rewrite(f, new HashSet<string>());
         Assert.Null(Verifier.Verify(f, written));
-        Assert.Contains("<div>" + text + "</div>", written);
+        // 0.1.9: an HTML body whose meaning did not change is written back exactly as the user wrote it.
+        Assert.Contains("html: \"" + html + "\"", written);
     }
 
     [Fact]

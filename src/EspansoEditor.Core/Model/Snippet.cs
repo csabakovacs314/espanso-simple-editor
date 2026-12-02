@@ -19,6 +19,12 @@ internal sealed record WordLayout(int KeyColumn, int? AfterFirstLine, (int Start
 /// <summary>One Espanso match, as the editor sees it.</summary>
 public sealed class Snippet
 {
+    /// <summary>
+    /// A copy that still describes where the snippet sits in its old file. Used when a moved snippet is taken over
+    /// by its new file before the old file was rewritten (a partial save): the old file still has to remove it there.
+    /// </summary>
+    internal Snippet CopyForRemoval() => (Snippet)MemberwiseClone();
+
     public Guid Id { get; } = Guid.NewGuid();
 
     public MatchFile File { get; internal set; } = null!;
@@ -61,13 +67,36 @@ public sealed class Snippet
     internal string? OriginalValueCanonical { get; set; }
     internal bool EndsWithBlockScalar { get; set; }
 
+    /// <summary>
+    /// The snippet ends with a "|+" or ">+" block, whose trailing blank lines are part of the text. Its span then
+    /// includes those blank lines, and nothing may be inserted between them.
+    /// </summary>
+    internal bool EndsWithKeepBlock { get; set; }
+
+    /// <summary>
+    /// Local variable names in the order the file declares them. Espanso evaluates variables in that order, and a
+    /// shell variable can read an earlier one ($ESPANSO_NAME), so a rewrite keeps it: known variables stay in this
+    /// order, new ones are appended.
+    /// </summary>
+    internal List<string> VarOrder { get; set; } = new();
+
+    /// <summary>The html text exactly as it is in the file, written back unchanged while <see cref="HtmlKey"/> is unchanged.</summary>
+    internal string? OriginalHtml { get; set; }
+
+    /// <summary>"p" when the file's HTML used &lt;p&gt; paragraphs, so an edited body is written the same way; else "div".</summary>
+    public string HtmlParagraphTag { get; set; } = "div";
+    internal string? OriginalHtmlKey { get; set; }
+
     /// <summary>The meaning of the snippet as it is on disk, and its "word" setting there.</summary>
     internal string? OriginalSignature { get; set; }
     internal bool OriginalWord { get; set; }
     internal WordLayout? WordLayout { get; set; }
 
     /// <summary>Comments that sat inside this snippet in the file; kept (as comment lines) if it is rewritten.</summary>
-    public List<string> PreservedComments { get; } = new();
+    public IReadOnlyList<string> PreservedComments => Comments.Select(c => c.Text).ToList();
+
+    /// <summary>The kept comments with the key each one sat in front of (or on), so a rewrite puts it back there.</summary>
+    internal List<KeptComment> Comments { get; } = new();
 
     public bool IsAdvanced => AdvancedReason != null;
     public bool IsReadOnly => IsAdvanced || File.IsReadOnly;
@@ -106,11 +135,29 @@ public sealed class Snippet
         var html = Format == SnippetFormat.Html && !UsesForm;
         sb.Append(Group).Append('|').Append(UsesForm ? "form" : html ? "html" : "replace").Append('|');
         sb.Append(html ? BodyText.Signature(RichText.CanonicalForHtml(Body)) : Body.Signature());
+        // The order the variables are declared in matters to Espanso (see VarOrder); with two or more it is compared too.
+        if (!UsesForm && Body.Count(r => r.Kind is RunKind.Date or RunKind.Clipboard or RunKind.Shell or RunKind.Random) > 1)
+        {
+            var vars = Yaml.SnippetWriter.OrderedVarRuns(Body, VarOrder);
+            if (vars.Count > 1) sb.Append("|vars:").Append(string.Join("\u001e", vars.Select(r => r.Signature())));
+        }
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Identifies the HTML body (its meaning and the variable names it uses). While it is unchanged, the original html
+    /// text is written back byte for byte instead of being rebuilt from the body.
+    /// </summary>
+    internal string HtmlKey() =>
+        BodyText.Signature(RichText.CanonicalForHtml(Body)) + "\u001d"
+        + string.Join("\u001f", BodyText.Normalize(Body).Where(r => r.IsChip).Select(r => r.VarName ?? "?"))
+        + "\u001d" + string.Join("\u001f", VarOrder);
+
     public override string ToString() => $"{string.Join(",", Triggers)} ({DisplayName})";
 }
+
+/// <summary>A comment kept from inside a snippet. BeforeKey is the snippet key it belongs in front of (null: unknown).</summary>
+internal sealed record KeptComment(string Text, string? BeforeKey);
 
 internal static class BodyExtensions
 {

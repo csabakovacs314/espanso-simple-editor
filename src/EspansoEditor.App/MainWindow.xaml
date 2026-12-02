@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:EspansoEditor.App"
         Title="Espanso Simple Editor" Width="1360" Height="880" MinWidth="960" MinHeight="620"
-        WindowStartupLocation="CenterScreen" FontFamily="{StaticResource UiFont}" FontSize="13.5"
+        WindowStartupLocation="Manual" FontFamily="{StaticResource UiFont}" FontSize="13.5"
         Background="{StaticResource GroundBrush}" Foreground="{StaticResource InkBrush}"
         Loaded="Window_Loaded" Closing="Window_Closing" PreviewKeyDown="Window_PreviewKeyDown">
 
@@ -111,7 +111,8 @@
                             </StackPanel>
                         </Button>
                         <Grid Width="280">
-                            <TextBox x:Name="SearchBox" TextChanged="Search_TextChanged" ToolTip="Search descriptions, triggers and text (Ctrl+F)"/>
+                            <TextBox x:Name="SearchBox" TextChanged="Search_TextChanged" ToolTip="Search descriptions, triggers and text (Ctrl+F)"
+                                     AutomationProperties.Name="Search snippets or triggers" AutomationProperties.HelpText="Searches descriptions, triggers and text. Ctrl+F."/>
                             <TextBlock x:Name="SearchHint" Text="Search snippets or triggers" IsHitTestVisible="False"
                                        Foreground="{StaticResource HintBrush}" Margin="12,0,0,0" VerticalAlignment="Center"/>
                         </Grid>
@@ -120,7 +121,7 @@
                         <Border x:Name="EspansoPill" CornerRadius="14" Padding="12,5" Background="{StaticResource TagBrush}" VerticalAlignment="Center" Margin="0,0,8,0">
                             <TextBlock x:Name="EspansoStatusText" Text="Checking Espanso…" FontSize="12.5"/>
                         </Border>
-                        <Button Click="Reload_Click" Margin="0,0,8,0" ToolTip="Runs 'espanso restart'. Normally not needed: Espanso reloads by itself after a save.">
+                        <Button x:Name="ReloadButton" Click="Reload_Click" Margin="0,0,8,0" ToolTip="Runs 'espanso restart'. Normally not needed: Espanso reloads by itself after a save.">
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE72C;" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                 <TextBlock Text="Reload Espanso"/>
@@ -146,12 +147,15 @@
                 </Grid.ColumnDefinitions>
 
                 <TreeView x:Name="Library" Grid.Column="0" Background="{StaticResource SideBrush}" BorderThickness="0" Padding="6,6,6,6"
-                          SelectedItemChanged="Library_SelectedItemChanged"
+                          AutomationProperties.Name="Snippet library"
+                          SelectedItemChanged="Library_SelectedItemChanged" PreviewMouseLeftButtonDown="Library_PreviewMouseLeftButtonDown"
+                          PreviewMouseLeftButtonUp="Library_PreviewMouseLeftButtonUp" PreviewKeyDown="Library_PreviewKeyDown"
                           VirtualizingPanel.IsVirtualizing="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                     <TreeView.ItemContainerStyle>
                         <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}">
                             <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
                             <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
+                            <Setter Property="AutomationProperties.Name" Value="{Binding AutomationName}"/>
                             <Setter Property="Padding" Value="2,0"/>
                             <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
                         </Style>
@@ -161,9 +165,9 @@
                 <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{StaticResource LineBrush}"/>
 
                 <Grid Grid.Column="2" Background="{StaticResource PanelBrush}">
-                    <TabControl x:Name="Tabs" BorderThickness="0,1,0,0" Padding="0" Background="{StaticResource PanelBrush}"
+                    <TabControl x:Name="Tabs" AutomationProperties.Name="Open snippets" BorderThickness="0,1,0,0" Padding="0" Background="{StaticResource PanelBrush}"
                                 BorderBrush="{StaticResource LineBrush}" SelectionChanged="Tabs_SelectionChanged"/>
-                    <TextBlock x:Name="EmptyHint" Text="Pick a snippet on the left to open it here, or press Ctrl+N for a new one."
+                    <TextBlock x:Name="EmptyHint" Text="Click a snippet on the left (or select it and press Enter) to open it here, or press Ctrl+N for a new one."
                                HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" FontSize="14"/>
                 </Grid>
             </Grid>
@@ -176,15 +180,27 @@
                 <DropShadowEffect BlurRadius="24" ShadowDepth="4" Opacity="0.55"/>
             </Border.Effect>
             <DockPanel>
-                <Button DockPanel.Dock="Right" Style="{StaticResource QuietButton}" VerticalAlignment="Top" Click="ToastClose_Click" ToolTip="Dismiss">
+                <Button DockPanel.Dock="Right" Style="{StaticResource QuietButton}" VerticalAlignment="Top" Click="ToastClose_Click" ToolTip="Dismiss"
+                        AutomationProperties.Name="Dismiss message">
                     <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE711;" FontSize="11"/>
                 </Button>
                 <TextBlock x:Name="ToastIcon" DockPanel.Dock="Left" FontFamily="{StaticResource IconFont}" FontSize="18" Margin="0,1,12,0" VerticalAlignment="Top"/>
                 <StackPanel>
-                    <TextBlock x:Name="ToastTitle" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="ToastTitle" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                     <TextBlock x:Name="ToastBody" TextWrapping="Wrap" Foreground="{StaticResource LabelBrush}" Margin="0,2,0,0"/>
                 </StackPanel>
             </DockPanel>
         </Border>
+
+        <!-- 4. Busy: loading or saving runs in the background; the window is disabled meanwhile. -->
+        <Grid x:Name="BusyOverlay" Visibility="Collapsed" Background="#99000000">
+            <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource ButtonLineBrush}" BorderThickness="1" CornerRadius="10"
+                    Padding="28,20" HorizontalAlignment="Center" VerticalAlignment="Center" MinWidth="300">
+                <StackPanel>
+                    <TextBlock x:Name="BusyText" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" AutomationProperties.LiveSetting="Assertive"/>
+                    <ProgressBar IsIndeterminate="True" Height="4" Margin="0,14,0,0" AutomationProperties.Name="Working"/>
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

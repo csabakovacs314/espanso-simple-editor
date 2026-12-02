@@ -3,44 +3,34 @@ setlocal
 cd /d "%~dp0"
 title Espanso Simple Editor - build
 
+rem Builds every package into dist\ with tools\package.ps1. Needs the .NET 10 SDK (a runtime alone cannot build).
+
+set "SDK10="
 where dotnet >nul 2>nul
-if errorlevel 1 (
-  echo The .NET 10 SDK was not found. Install it from https://dotnet.microsoft.com/download and run this again.
-  pause
-  exit /b 1
-)
+if errorlevel 1 goto :nosdk
+for /f "tokens=1" %%V in ('dotnet --list-sdks 2^>nul') do call :checksdk %%V
+if not defined SDK10 goto :nosdk
 
-echo.
-echo [1/4] Running the tests (they never touch your Espanso files)...
-dotnet test tests\EspansoEditor.Tests -c Release --nologo -v quiet
-if errorlevel 1 goto :fail
-
-echo.
-echo [2/4] Small exe (needs the .NET 10 Desktop Runtime, which a .NET 10 SDK includes)...
-dotnet publish src\EspansoEditor.App -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o dist\small --nologo -v quiet
-if errorlevel 1 goto :fail
-
-echo.
-echo [3/4] Portable exe (runs on any 64-bit Windows, no .NET needed; larger)...
-dotnet publish src\EspansoEditor.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist\portable --nologo -v quiet
-if errorlevel 1 goto :fail
-
-echo.
-echo [4/4] snipconv checker...
-dotnet publish src\snipconv -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o dist\snipconv --nologo -v quiet
-if errorlevel 1 goto :fail
-
-echo.
-echo Done.
-echo   dist\small\EspansoSimpleEditor.exe
-echo   dist\portable\EspansoSimpleEditor.exe
-echo   dist\snipconv\snipconv.exe   (try: dist\snipconv\snipconv.exe check "%%APPDATA%%\espanso")
+echo Using the .NET SDK %SDK10%
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\package.ps1"
+set "RESULT=%ERRORLEVEL%"
 echo.
 pause
+exit /b %RESULT%
+
+:checksdk
+echo %~1| findstr /b /c:"10." >nul
+if not errorlevel 1 set "SDK10=%~1"
 exit /b 0
 
-:fail
+:nosdk
 echo.
-echo BUILD FAILED. Scroll up for the first error.
+echo  The .NET 10 SDK was not found on this computer.
+echo  Building needs the SDK. The .NET Desktop Runtime that runs the editor is not enough.
+echo.
+echo  Download ".NET 10.0 SDK" for Windows x64 from:
+echo    https://dotnet.microsoft.com/download/dotnet/10.0
+echo  Install it, then run BUILD.bat again.
+echo.
 pause
 exit /b 1

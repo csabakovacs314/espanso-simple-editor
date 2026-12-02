@@ -24,6 +24,34 @@ public static partial class MatchFileParser
 
     private sealed record CommentLine(bool Inline, string Value, int Column);
 
+    /// <summary>
+    /// A file that could not be read or understood at all. It is shown read-only with the reason, and the rest of
+    /// the configuration still loads.
+    /// </summary>
+    internal static MatchFile Unreadable(string fullPath, string relativePath, bool isPackage, string reason, string? loadError = null) =>
+        new(fullPath, relativePath, isPackage)
+        {
+            ReadOnlyReason = reason,
+            LoadError = loadError ?? reason,
+        };
+
+    /// <summary>Reads a match file from disk. Never throws: a file that cannot be read comes back read-only with the reason.</summary>
+    public static MatchFile Load(string fullPath, string relativePath, bool isPackage)
+    {
+        byte[] bytes;
+        try
+        {
+            bytes = File.ReadAllBytes(fullPath);
+        }
+        catch (Exception ex)
+        {
+            return Unreadable(fullPath, relativePath, isPackage,
+                $"Could not be read ({ex.Message}). It may be locked by another program or not downloaded from the cloud yet, so it is shown read-only.",
+                ex.Message);
+        }
+        return Parse(fullPath, relativePath, bytes, isPackage);
+    }
+
     public static MatchFile Parse(string fullPath, string relativePath, byte[] bytes, bool isPackage)
     {
         var hasBom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
@@ -49,16 +77,56 @@ public static partial class MatchFileParser
         return file;
     }
 
+    /// <summary>The line ending most lines of the text use.</summary>
+    internal static string MajorityNewline(string raw)
+    {
+        int crlf = 0, lf = 0;
+        for (var i = 0; i < raw.Length; i++)
+        {
+            if (raw[i] != '\n') continue;
+            if (i > 0 && raw[i - 1] == '\r') crlf++;
+            else lf++;
+        }
+        return crlf > lf ? "\r\n" : "\n";
+    }
+
     public static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
-    /// <summary>Parses file text. Line endings are normalised to \n; the file's usual style is remembered.</summary>
-    public static MatchFile ParseText(string fullPath, string relativePath, string raw, bool isPackage)
+    /// <summary>
+    /// Parses file text. Line endings are normalised to \n; the text as it is on disk is kept too, so a save leaves
+    /// every untouched line ending alone. Never throws: text the YAML reader chokes on gives a read-only file.
+    /// </summary>
+    public static MatchFile ParseText(string fullPath, string relativePath, string raw, bool isPackage) =>
+        ParseText(fullPath, relativePath, raw, isPackage, detectJira: true);
+
+    /// <param name="detectJira">
+    /// Work out whether plain text opens as Jira (Markdown) text. Not needed to check a save (both are written as
+    /// replace text and compare alike) and it is the slow part, so the verifier leaves it out.
+    /// </param>
+    internal static MatchFile ParseText(string fullPath, string relativePath, string raw, bool isPackage, bool detectJira)
     {
-        var crlf = Regex.Count(raw, "\r\n");
-        var lf = Regex.Count(raw, "(?<!\r)\n");
+        try
+        {
+            return ParseTextCore(fullPath, relativePath, raw, isPackage, detectJira);
+        }
+        catch (Exception ex)
+        {
+            // YamlDotNet can throw more than YamlException on odd input (for example ArgumentException for an
+            // empty key inside a mapping). One such file must never stop the whole configuration from loading.
+            var file = Unreadable(fullPath, relativePath, isPackage,
+                "Espanso's YAML in this file could not be read, so it is shown read-only. " + ex.Message, ex.Message);
+            file.Text = raw.Replace("\r\n", "\n");
+            file.RawText = raw;
+            return file;
+        }
+    }
+
+    private static MatchFile ParseTextCore(string fullPath, string relativePath, string raw, bool isPackage, bool detectJira)
+    {
         var file = new MatchFile(fullPath, relativePath, isPackage)
         {
-            Newline = crlf > lf ? "\r\n" : "\n",
+            Newline = MajorityNewline(raw),
+            RawText = raw,
         };
         var text = raw.Replace("\r\n", "\n");
         file.Text = text;
@@ -174,6 +242,7 @@ public static partial class MatchFileParser
         bool IsWholeLineComment(int ln) => comments.TryGetValue(ln, out var c) && !c.Inline;
 
         var spans = new List<(int StartLine, int EndLineExclusive)>();
+        var inSpan = new bool[lines.Count + 1];
         for (var i = 0; i < items.Count; i++)
         {
             var (node, dashLine, dashCol) = items[i];
@@ -181,21 +250,40 @@ public static partial class MatchFileParser
             var last = regionEnd - 1;
             // Trailing blank lines and real comment lines belong to whatever follows, not to this snippet.
             while (last > dashLine && (lines.Text(last).Trim().Length == 0 || IsWholeLineComment(last))) last--;
+            // ...except the blank lines right after a "|+" block: they are part of its text.
+            var keep = EndsWithKeep(LastScalar(node), text);
+            if (keep)
+                while (last + 1 < regionEnd && last + 1 < lines.Count && lines.Text(last + 1).Trim().Length == 0 && !IsWholeLineComment(last + 1)) last++;
             spans.Add((dashLine, last + 1));
+            for (var ln = dashLine; ln <= last && ln < inSpan.Length; ln++) inSpan[ln] = true;
 
-            var snippet = SnippetReader.Read(node, file);
+            var snippet = SnippetReader.Read(node, file, detectJira);
             snippet.Span = new TextSpan(lines.Start(dashLine), lines.LineEndWithBreak(last), dashCol);
             snippet.OriginFile = file;
             snippet.OriginalCanonical = Canonical.Of(node);
-            snippet.OriginalValueCanonical = Canonical.Of(node, ignoreStyle: true);
+            // Key order is ignored: it means nothing to Espanso, and the writer may put "word" in another place.
+            snippet.OriginalValueCanonical = Canonical.Of(node, ignoreStyle: true, sortKeys: true);
             snippet.EndsWithBlockScalar = LastScalar(node) is { Style: ScalarStyle.Literal or ScalarStyle.Folded };
+            snippet.EndsWithKeepBlock = keep;
             if (!flow) snippet.WordLayout = FindWordLayout(node, lines, dashLine, text);
 
-            // Comments inside the snippet (between its keys, or at the end of a line) are carried over if it is rewritten.
+            // Comments inside the snippet (between its keys, or at the end of a line) are carried over if it is rewritten,
+            // each in front of the key it sat in front of (or on).
+            var keyLines = node.Children.Select(kv => (Line: lines.LineOf((int)kv.Key.Start.Index), Key: (kv.Key as YamlScalarNode)?.Value)).ToList();
             for (var ln = dashLine; ln <= last; ln++)
             {
                 if (!comments.TryGetValue(ln, out var c)) continue;
-                snippet.PreservedComments.Add(c.Inline ? "# " + c.Value.Trim() : lines.Text(ln).Trim());
+                string? anchor;
+                if (c.Inline)
+                {
+                    anchor = keyLines.LastOrDefault(k => k.Line <= ln).Key ?? keyLines.FirstOrDefault().Key;
+                }
+                else
+                {
+                    var next = keyLines.FindIndex(k => k.Line > ln);
+                    anchor = next >= 0 ? keyLines[next].Key : keyLines.Count > 0 ? keyLines[^1].Key : null;
+                }
+                snippet.Comments.Add(new KeptComment(c.Inline ? "# " + c.Value.Trim() : lines.Text(ln).Trim(), anchor));
             }
             file.Snippets.Add(snippet);
         }
@@ -212,7 +300,7 @@ public static partial class MatchFileParser
         // Group markers: whole-line comments between snippets.
         for (var ln = keyLine + 1; ln < blockEndLine; ln++)
         {
-            if (!IsWholeLineComment(ln) || spans.Any(s => ln >= s.StartLine && ln < s.EndLineExclusive)) continue;
+            if (!IsWholeLineComment(ln) || inSpan[ln]) continue;
             var m = MarkerRegex().Match(lines.Text(ln));
             if (!m.Success) continue;
             var name = m.Groups["name"].Value.Trim();
@@ -221,10 +309,11 @@ public static partial class MatchFileParser
             file.MarkerDelimiter ??= m.Groups["d"].Value;
         }
 
+        var gi = -1; // groups and snippets are both in file order
         foreach (var s in file.Snippets)
         {
-            var marker = file.Groups.LastOrDefault(g => g.LineStart < s.Span!.Value.Start);
-            s.Group = marker?.Name ?? "";
+            while (gi + 1 < file.Groups.Count && file.Groups[gi + 1].LineStart < s.Span!.Value.Start) gi++;
+            s.Group = gi >= 0 ? file.Groups[gi].Name : "";
             s.OriginGroup = s.Group;
             s.OriginalSignature = s.SemanticSignature();
             s.OriginalWord = s.Word;
@@ -297,6 +386,17 @@ public static partial class MatchFileParser
             // Parsing already succeeded; without comment positions we simply know less.
         }
         return result;
+    }
+
+    /// <summary>True for a "|+" or ">+" block (keep chomping): its trailing blank lines are part of the text.</summary>
+    private static bool EndsWithKeep(YamlScalarNode? s, string text)
+    {
+        if (s is not { Style: ScalarStyle.Literal or ScalarStyle.Folded }) return false;
+        var i = (int)s.Start.Index;
+        if (i < 0 || i >= text.Length || text[i] is not ('|' or '>')) return false;
+        for (i++; i < text.Length && text[i] is not (' ' or '\t' or '\n' or '#'); i++)
+            if (text[i] == '+') return true;
+        return false;
     }
 
     private static YamlScalarNode? LastScalar(YamlNode node) => node switch

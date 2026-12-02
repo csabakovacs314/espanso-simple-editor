@@ -1,6 +1,8 @@
 bin/
 obj/
-dist/
 *.user
 .vs/
-*.ese-tmp
+# Build output of tools\package.ps1 (BUILD.bat): the packages and their zips.
+dist/
+# The .NET Desktop Runtime installer, downloaded once by tools\package.ps1.
+.cache/

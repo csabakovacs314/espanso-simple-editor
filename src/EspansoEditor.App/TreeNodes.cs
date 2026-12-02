@@ -39,6 +39,11 @@ public abstract class TreeNode : INotifyPropertyChanged
     /// <summary>Stable identity used to remember which nodes the user collapsed.</summary>
     public abstract string Key { get; }
 
+    /// <summary>What a screen reader says for this item (also its ToString, which UI Automation falls back to).</summary>
+    public abstract string AutomationName { get; }
+
+    public override string ToString() => AutomationName;
+
     public static event Action<TreeNode>? ExpansionChanged;
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -68,6 +73,9 @@ public sealed class FileNode(MatchFile file) : TreeNode
         : File.FullPath);
 
     public override string Key => "F|" + File.FullPath;
+
+    public override string AutomationName =>
+        $"File {Title}, {File.Snippets.Count} snippet{(File.Snippets.Count == 1 ? "" : "s")}" + (HasTag ? ", " + Tag : "");
 }
 
 public sealed class GroupNode(MatchFile file, string group) : TreeNode
@@ -76,6 +84,8 @@ public sealed class GroupNode(MatchFile file, string group) : TreeNode
     public string Group { get; } = group;
     public string Title => Group;
     public override string Key => "G|" + File.FullPath + "|" + Group;
+
+    public override string AutomationName => $"Group {Group}, {Children.Count} snippet{(Children.Count == 1 ? "" : "s")}";
 }
 
 public sealed class SnippetNode(Snippet snippet) : TreeNode
@@ -92,4 +102,17 @@ public sealed class SnippetNode(Snippet snippet) : TreeNode
     public bool HasWarning { get; set; }
     public string ToolTipText => Snippet.AdvancedReason != null ? "Read-only: this snippet " + Snippet.AdvancedReason + "." : string.Join(", ", Snippet.Triggers);
     public override string Key => "S|" + Snippet.Id;
+
+    public override string AutomationName
+    {
+        get
+        {
+            var parts = new List<string> { Title };
+            if (!TitleIsTrigger && Snippet.Triggers.Count > 0) parts.Add("trigger " + string.Join(" ", Snippet.Triggers));
+            if (IsLocked) parts.Add("read-only");
+            if (HasWarning) parts.Add("trigger clashes with another snippet");
+            if (IsDirty) parts.Add("unsaved changes");
+            return string.Join(", ", parts);
+        }
+    }
 }

@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using EspansoEditor.Core.Model;
 using EspansoEditor.Core.Text;
+using EspansoEditor.Core.Yaml;
 
 namespace EspansoEditor.Core.Validation;
 
@@ -18,7 +19,15 @@ public static partial class Validator
 
     /// <param name="clashWarnings">Include the "blocks a longer trigger" warnings. They never block a save, and with
     /// thousands of snippets they are the slow part, so the save leaves them out.</param>
-    public static IEnumerable<Issue> Check(Snippet s, EspansoConfig cfg, bool clashWarnings = true)
+    public static IEnumerable<Issue> Check(Snippet s, EspansoConfig cfg, bool clashWarnings = true) => Check(s, cfg, clashWarnings, warnings: true);
+
+    /// <summary>
+    /// Only the problems that block a save. Needs nothing but the snippet, so checking every snippet of a big library
+    /// stays fast (the duplicate and clash warnings look at the whole library for each snippet).
+    /// </summary>
+    internal static IEnumerable<Issue> Errors(Snippet s) => Check(s, null, clashWarnings: false, warnings: false).Where(i => i.Severity == Severity.Error);
+
+    private static IEnumerable<Issue> Check(Snippet s, EspansoConfig? cfg, bool clashWarnings, bool warnings)
     {
         if (s.IsReadOnly) yield break;
 
@@ -30,14 +39,17 @@ public static partial class Validator
         }
         if (s.Triggers.Count != s.Triggers.Distinct().Count()) yield return new Issue(s, Severity.Warning, "The same trigger is listed twice.");
 
-        foreach (var t in s.Triggers.Distinct())
+        if (warnings && cfg != null)
         {
-            var other = cfg.AllSnippets.FirstOrDefault(o => !ReferenceEquals(o, s) && o.Triggers.Contains(t));
-            if (other != null)
-                yield return new Issue(s, Severity.Warning, $"\"{t}\" is also the trigger of \"{other.DisplayName}\" in {other.File.RelativePath}.");
+            foreach (var t in s.Triggers.Distinct())
+            {
+                var other = cfg.AllSnippets.FirstOrDefault(o => !ReferenceEquals(o, s) && o.Triggers.Contains(t));
+                if (other != null)
+                    yield return new Issue(s, Severity.Warning, $"\"{t}\" is also the trigger of \"{other.DisplayName}\" in {other.File.RelativePath}.");
+            }
         }
 
-        if (clashWarnings)
+        if (clashWarnings && cfg != null)
             foreach (var issue in ClashWarnings(s, cfg)) yield return issue;
 
         var body = BodyText.Normalize(s.Body);
@@ -54,9 +66,17 @@ public static partial class Validator
             yield return new Issue(s, Severity.Warning, "The cursor position may land in the wrong place in an HTML snippet. Test it once, or use Jira Cloud format.");
         if (s.Format == SnippetFormat.Html && s.ForceMode == "keys")
             yield return new Issue(s, Severity.Warning, "HTML is pasted as formatted text; \"Type key by key\" does not apply to it.");
+        if (s.Format == SnippetFormat.Html && s.Body.Any(r => r.Kind is RunKind.Clipboard or RunKind.Shell))
+            yield return new Issue(s, Severity.Warning, "In an HTML snippet, clipboard and PowerShell output go in as HTML: line breaks are lost, and < or & in it can break the formatting. Use Jira Cloud or Plain text format if that matters.");
+        // Espanso always types "\{\{" as "{{" (and "\}\}" as "}}"), so such text cannot be saved as shown.
+        var written = !form && s.Format == SnippetFormat.Html ? RichText.ToHtml(body) : body;
+        if (!form && BodyText.Normalize(written).Any(r => r.Kind == RunKind.Text && !SnippetWriter.LiteralRoundTrips(r.Text)))
+            yield return new Issue(s, Severity.Error,
+                "The text contains \"\\{\\{\" or \"\\}\\}\", which Espanso always types as \"{{\" or \"}}\". Type \"{{\" or \"}}\" instead, or put a space between the characters.");
         if (form)
         {
             if (literal.Contains("[[")) yield return new Issue(s, Severity.Error, "The text contains \"[[\", which clashes with the ask-when-typing fields.");
+            if (literal.Contains("{{")) yield return new Issue(s, Severity.Error, "The text contains \"{{\", which cannot be used together with ask-when-typing fields.");
             if (body.Any(r => r.Kind is RunKind.Date or RunKind.Clipboard or RunKind.Shell or RunKind.Random or RunKind.GlobalVar))
                 yield return new Issue(s, Severity.Error, "Ask-when-typing fields cannot be mixed with date, clipboard, command, random or variable chips.");
         }

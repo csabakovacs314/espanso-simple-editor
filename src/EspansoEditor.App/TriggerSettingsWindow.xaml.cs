@@ -1,5 +1,6 @@
 using System.Windows;
 using EspansoEditor.Core.Model;
+using EspansoEditor.Core.Session;
 using EspansoEditor.Core.Validation;
 
 namespace EspansoEditor.App;
@@ -18,11 +19,12 @@ public partial class TriggerSettingsWindow : Window
     private WordChange? _last;
     private bool _loading;
 
-    internal TriggerSettingsWindow(Window owner, EspansoConfig cfg, AppSettings settings, Action changed)
+    public TriggerSettingsWindow(Window owner, EspansoConfig cfg, AppSettings settings, Action changed)
     {
         InitializeComponent();
         DarkTitleBar.Apply(this);
         Owner = owner;
+        ScreenFit.KeepOnScreen(this); // never taller than the screen: the content scrolls instead
         _cfg = cfg;
         _settings = settings;
         _changed = changed;

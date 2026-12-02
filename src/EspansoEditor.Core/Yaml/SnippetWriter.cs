@@ -18,20 +18,48 @@ public static class SnippetWriter
 
         var pad = new string(' ', dashColumn);
         var k = pad + "  ";
+        // Each key is written as its own block, so kept comments can go back in front of the key they belonged to.
+        var blocks = new List<(string Key, string Text)>();
         var sb = new StringBuilder();
+        void Close(string key)
+        {
+            blocks.Add((key, sb.ToString()));
+            sb.Clear();
+        }
 
         if (s.Triggers.Count == 1) sb.Append(pad).Append("- trigger: ").Append(Quote(s.Triggers[0])).Append('\n');
         else sb.Append(pad).Append("- triggers: [").Append(string.Join(", ", s.Triggers.Select(Quote))).Append("]\n");
+        Close("trigger");
 
-        if (!string.IsNullOrEmpty(s.Label)) sb.Append(k).Append("label: ").Append(Quote(s.Label)).Append('\n');
+        if (!string.IsNullOrEmpty(s.Label))
+        {
+            sb.Append(k).Append("label: ").Append(Quote(s.Label)).Append('\n');
+            Close("label");
+        }
 
         var html = s.Format == SnippetFormat.Html && !s.UsesForm;
-        var (text, vars) = BuildText(s, html ? RichText.ToHtml(s.Body) : s.Body, globalNames);
+        var (text, vars) = BuildText(s, html ? RichText.ToHtml(s.Body, s.HtmlParagraphTag) : s.Body, globalNames);
+        // An HTML body that has not changed in meaning is written back exactly as it was, so the user's own markup
+        // (for example <p> paragraphs) is never rewritten just because another field was edited.
+        if (html && s.OriginalHtml != null && s.OriginalHtmlKey == s.HtmlKey()) text = s.OriginalHtml;
         AppendScalar(sb, k, s.UsesForm ? "form" : html ? "html" : "replace", text, forceQuoted);
+        Close("body");
 
-        if (s.Word) sb.Append(k).Append("word: true\n");
-        if (s.PropagateCase) sb.Append(k).Append("propagate_case: true\n");
-        if (s.ForceMode is "clipboard" or "keys") sb.Append(k).Append("force_mode: ").Append(s.ForceMode).Append('\n');
+        if (s.Word)
+        {
+            sb.Append(k).Append("word: true\n");
+            Close("word");
+        }
+        if (s.PropagateCase)
+        {
+            sb.Append(k).Append("propagate_case: true\n");
+            Close("propagate_case");
+        }
+        if (s.ForceMode is "clipboard" or "keys")
+        {
+            sb.Append(k).Append("force_mode: ").Append(s.ForceMode).Append('\n');
+            Close("force_mode");
+        }
 
         if (vars.Count > 0)
         {
@@ -55,12 +83,112 @@ public static class SnippetWriter
                     }
                 }
             }
+            Close("vars");
         }
 
-        // Comments that were inside the snippet are kept, at key indentation so they can never become text.
-        foreach (var c in s.PreservedComments) sb.Append(k).Append(c).Append('\n');
+        return Assemble(blocks, s.Comments, k);
+    }
+
+    /// <summary>The order keys are written in; used to place a comment whose key is no longer written.</summary>
+    private static readonly string[] KeyOrder = { "trigger", "label", "body", "word", "propagate_case", "force_mode", "vars" };
+
+    private static string SlotOf(string key) => key switch
+    {
+        "trigger" or "triggers" => "trigger",
+        "replace" or "html" or "form" => "body",
+        _ => key,
+    };
+
+    /// <summary>
+    /// Joins the key blocks and puts each kept comment (at key indentation, so it can never become text) in front of
+    /// the key it was in front of in the file. A comment never goes after the last key: a comment line there would
+    /// fall outside the snippet when the file is read again, and could then read as a group marker. A comment that
+    /// belonged to the first line goes right after it, never above the "- ".
+    /// </summary>
+    private static string Assemble(List<(string Key, string Text)> blocks, IReadOnlyList<KeptComment> comments, string keyPad)
+    {
+        var sb = new StringBuilder();
+        if (comments.Count == 0)
+        {
+            foreach (var b in blocks) sb.Append(b.Text);
+            return sb.ToString();
+        }
+
+        var emitted = blocks.Select(b => b.Key).ToList();
+        var before = new Dictionary<int, List<string>>(); // block index -> comments written in front of it
+        foreach (var c in comments)
+        {
+            var slot = c.BeforeKey == null ? "body" : SlotOf(c.BeforeKey);
+            var at = emitted.IndexOf(slot);
+            if (at < 0)
+            {
+                // That key is not written any more: the next key that is, else the text key.
+                var order = Array.IndexOf(KeyOrder, slot);
+                at = order < 0 ? -1 : emitted.FindIndex(e => Array.IndexOf(KeyOrder, e) > order);
+                if (at < 0) at = emitted.IndexOf("body");
+            }
+            if (at <= 0) at = 1; // the first line: after it
+            if (!before.TryGetValue(at, out var list)) before[at] = list = new List<string>();
+            list.Add(c.Text);
+        }
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (before.TryGetValue(i, out var list))
+                foreach (var c in list) sb.Append(keyPad).Append(c).Append('\n');
+            sb.Append(blocks[i].Text);
+        }
         return sb.ToString();
     }
+
+    /// <summary>One local variable to be written: the chip, and its name when it keeps the one it was read with.</summary>
+    private sealed class VarSlot(Run run, string? keptName)
+    {
+        public Run Run { get; } = run;
+        public string? KeptName { get; } = keptName;
+        public string? Name { get; set; } = keptName;
+    }
+
+    /// <summary>
+    /// Works out the local variables a body needs and the order they are declared in. A chip that keeps its original
+    /// name and was declared in the file keeps its declared position (VarOrder); new chips follow in text order.
+    /// </summary>
+    private static (List<VarSlot> Ordered, Dictionary<Run, VarSlot> ByChip) PlanVars(IReadOnlyList<Run> body, IReadOnlyList<string> varOrder)
+    {
+        var slots = new List<VarSlot>();
+        var byName = new Dictionary<string, VarSlot>();
+        var byChip = new Dictionary<Run, VarSlot>(ReferenceEqualityComparer.Instance);
+        foreach (var r in body)
+        {
+            if (r.Kind is RunKind.Text or RunKind.Cursor or RunKind.Field or RunKind.GlobalVar) continue;
+            VarSlot slot;
+            if (r.VarName != null && byName.TryGetValue(r.VarName, out var existing) && existing.Run.SameContent(r))
+            {
+                slot = existing;
+            }
+            else if (r.VarName != null && !byName.ContainsKey(r.VarName))
+            {
+                slot = new VarSlot(r, r.VarName);
+                byName[r.VarName] = slot;
+                slots.Add(slot);
+            }
+            else
+            {
+                slot = new VarSlot(r, null); // same name but changed, or a new chip: it gets a new name
+                slots.Add(slot);
+            }
+            byChip[r] = slot;
+        }
+
+        var position = new Dictionary<string, int>();
+        for (var i = 0; i < varOrder.Count; i++) position.TryAdd(varOrder[i], i);
+        var known = slots.Where(v => v.KeptName != null && position.ContainsKey(v.KeptName)).OrderBy(v => position[v.KeptName!]);
+        var added = slots.Where(v => v.KeptName == null || !position.ContainsKey(v.KeptName));
+        return (known.Concat(added).ToList(), byChip);
+    }
+
+    /// <summary>The variable chips in the order they will be declared. Part of a snippet's signature.</summary>
+    internal static List<Run> OrderedVarRuns(IReadOnlyList<Run> body, IReadOnlyList<string> varOrder) =>
+        PlanVars(BodyText.Normalize(body), varOrder).Ordered.Select(v => v.Run).ToList();
 
     /// <summary>Builds the replace/form text and the variable list from the body.</summary>
     private static (string Text, List<VarSpec> Vars) BuildText(Snippet s, IReadOnlyList<Run> source, IReadOnlySet<string> globalNames)
@@ -68,8 +196,7 @@ public static class SnippetWriter
         var body = BodyText.Normalize(source);
         var form = s.UsesForm;
         var sb = new StringBuilder();
-        var vars = new List<VarSpec>();
-        var byName = new Dictionary<string, Run>();
+        var (ordered, byChip) = PlanVars(body, s.VarOrder);
 
         // Names that must not be used for new local variables.
         var taken = new HashSet<string>(globalNames);
@@ -93,30 +220,32 @@ public static class SnippetWriter
                     sb.Append("{{").Append(r.Text).Append("}}");
                     break;
                 default:
-                    var name = r.VarName;
-                    if (name != null && byName.TryGetValue(name, out var existing))
+                    var slot = byChip[r];
+                    if (slot.Name == null)
                     {
-                        if (!existing.SameContent(r)) name = null; // same name but changed: give it a new one
+                        slot.Name = Unique(BaseName(r), taken);
+                        taken.Add(slot.Name);
                     }
-                    if (name == null)
-                    {
-                        name = Unique(BaseName(r), taken);
-                        taken.Add(name);
-                    }
-                    if (!byName.ContainsKey(name))
-                    {
-                        byName[name] = r;
-                        vars.Add(Spec(name, r));
-                    }
-                    sb.Append("{{").Append(name).Append("}}");
+                    sb.Append("{{").Append(slot.Name).Append("}}");
                     break;
             }
         }
+        var vars = ordered.Select(v => Spec(v.Name!, v.Run)).ToList();
         if (form && vars.Count > 0) throw new InvalidOperationException("A snippet with 'ask when typing' fields cannot also use variables.");
         return (sb.ToString(), vars);
     }
 
-    private static string EscapeLiteral(string text) => text.Replace("{{", "\\{\\{");
+    /// <summary>Literal "{{" is written as "\{\{", which Espanso types as "{{".</summary>
+    internal static string EscapeLiteral(string text) => text.Replace("{{", "\\{\\{");
+
+    /// <summary>What Espanso does to the text after filling in variables (espanso-render: unescape_variable_inections).</summary>
+    internal static string EspansoUnescape(string text) => text.Replace("\\{\\{", "{{").Replace("\\}\\}", "}}");
+
+    /// <summary>
+    /// True when Espanso would type this literal text exactly as it is. Text such as "\{\{" cannot be written: Espanso
+    /// always turns it into "{{".
+    /// </summary>
+    internal static bool LiteralRoundTrips(string text) => EspansoUnescape(EscapeLiteral(text)) == text;
 
     private static string BaseName(Run r) => r.Kind switch
     {

@@ -50,8 +50,14 @@ public sealed class MatchFile
     /// <summary>File text with line endings normalised to \n.</summary>
     public string Text { get; internal set; } = "";
 
-    /// <summary>The line ending the file uses on disk ("\r\n" or "\n"); kept on save.</summary>
+    /// <summary>
+    /// The line ending most lines use on disk ("\r\n" or "\n"). New and rewritten lines get it; untouched lines keep
+    /// whatever ending they have (see <see cref="RawText"/>).
+    /// </summary>
     public string Newline { get; internal set; } = "\n";
+
+    /// <summary>The text exactly as on disk (without a byte-order mark), line endings untouched. Null: same as Text with Newline.</summary>
+    internal string? RawText { get; set; }
 
     public bool HasBom { get; internal set; }
 

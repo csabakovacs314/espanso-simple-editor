@@ -12,24 +12,25 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                    <TextBlock Text="Description" Style="{StaticResource FieldLabel}"/>
+                    <TextBlock x:Name="DescriptionLabel" Text="Description" Style="{StaticResource FieldLabel}"/>
                     <TextBox x:Name="DescriptionBox" FontSize="15" FontWeight="SemiBold" TextChanged="DescriptionBox_TextChanged"
+                             AutomationProperties.LabeledBy="{Binding ElementName=DescriptionLabel}"
                              ToolTip="Optional. Shown in Espanso's search bar and in the library on the left."/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Margin="0,0,12,0" MinWidth="230">
-                    <TextBlock Text="Saved in" Style="{StaticResource FieldLabel}"/>
-                    <ComboBox x:Name="LocationBox" MinHeight="34" VerticalContentAlignment="Center" DisplayMemberPath="Text"
+                    <TextBlock x:Name="LocationLabel" Text="Saved in" Style="{StaticResource FieldLabel}"/>
+                    <ComboBox x:Name="LocationBox" AutomationProperties.LabeledBy="{Binding ElementName=LocationLabel}" MinHeight="34" VerticalContentAlignment="Center" DisplayMemberPath="Text"
                               SelectionChanged="LocationBox_SelectionChanged"
                               ToolTip="The Espanso file and group this snippet is stored in."/>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Bottom">
-                    <Button x:Name="PopOutButton" Click="PopOut_Click" Margin="0,0,8,0" ToolTip="Open this snippet in its own window">
+                    <Button x:Name="PopOutButton" Click="PopOut_Click" AutomationProperties.Name="Own window" Margin="0,0,8,0" ToolTip="Open this snippet in its own window">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE8A7;" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <TextBlock Text="Own window"/>
                         </StackPanel>
                     </Button>
-                    <Button x:Name="DeleteButton" Click="Delete_Click" ToolTip="Delete this snippet (removed from the file when you save)">
+                    <Button x:Name="DeleteButton" Click="Delete_Click" AutomationProperties.Name="Delete snippet" ToolTip="Delete this snippet (removed from the file when you save)">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE74D;" VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <TextBlock Text="Delete"/>
@@ -47,14 +48,14 @@
                     <Border DockPanel.Dock="Top" Background="{StaticResource SideBrush}" BorderBrush="{StaticResource SoftLineBrush}"
                             BorderThickness="0,0,0,1" CornerRadius="10,10,0,0" Padding="10,6">
                         <DockPanel>
-                            <Button x:Name="InsertButton" DockPanel.Dock="Right" Click="Insert_Click" ToolTip="Insert a date, the clipboard, a question and more">
+                            <Button x:Name="InsertButton" DockPanel.Dock="Right" Click="Insert_Click" AutomationProperties.Name="Insert a chip" ToolTip="Insert a date, the clipboard, a question and more">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="Insert"/>
                                     <TextBlock FontFamily="{StaticResource IconFont}" Text="&#xE70D;" FontSize="10" VerticalAlignment="Center" Margin="6,1,0,0"/>
                                 </StackPanel>
                             </Button>
                             <WrapPanel VerticalAlignment="Center">
-                                <ComboBox x:Name="FormatBox" MinWidth="210" MinHeight="32" Margin="0,0,10,0" VerticalContentAlignment="Center"
+                                <ComboBox x:Name="FormatBox" AutomationProperties.Name="Format" MinWidth="210" MinHeight="32" Margin="0,0,10,0" VerticalContentAlignment="Center"
                                           SelectionChanged="FormatBox_SelectionChanged"
                                           ToolTip="How this snippet is saved and what Espanso does with it">
                                     <ComboBoxItem Content="Plain text"/>
@@ -62,30 +63,33 @@
                                     <ComboBoxItem Content="HTML (formatted paste)"/>
                                 </ComboBox>
                                 <StackPanel x:Name="FormatBar" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Button Style="{StaticResource QuietButton}" Click="Bold_Click" ToolTip="Bold (Ctrl+B)" MinWidth="30">
+                                    <Button Style="{StaticResource QuietButton}" Click="Bold_Click" ToolTip="Bold (Ctrl+B)" AutomationProperties.Name="Bold" MinWidth="30">
                                         <TextBlock Text="B" FontWeight="Bold"/>
                                     </Button>
-                                    <Button Style="{StaticResource QuietButton}" Click="Italic_Click" ToolTip="Italic (Ctrl+I)" MinWidth="30">
+                                    <Button Style="{StaticResource QuietButton}" Click="Italic_Click" ToolTip="Italic (Ctrl+I)" AutomationProperties.Name="Italic" MinWidth="30">
                                         <TextBlock Text="I" FontStyle="Italic" FontFamily="Georgia"/>
                                     </Button>
-                                    <Button Style="{StaticResource QuietButton}" Click="Code_Click" ToolTip="Code" MinWidth="30">
+                                    <Button Style="{StaticResource QuietButton}" Click="Code_Click" ToolTip="Code" AutomationProperties.Name="Code" MinWidth="30">
                                         <TextBlock Text="&lt;/&gt;" FontFamily="{StaticResource MonoFont}" FontSize="12"/>
                                     </Button>
                                     <Rectangle Width="1" Height="18" Fill="{StaticResource LineBrush}" Margin="6,0"/>
-                                    <Button Style="{StaticResource QuietButton}" Click="Heading_Click" Tag="1" ToolTip="Large heading" Content="H1" MinWidth="30"/>
-                                    <Button Style="{StaticResource QuietButton}" Click="Heading_Click" Tag="2" ToolTip="Heading" Content="H2" MinWidth="30"/>
-                                    <Button Style="{StaticResource QuietButton}" Click="Heading_Click" Tag="3" ToolTip="Small heading" Content="H3" MinWidth="30"/>
-                                    <Button Style="{StaticResource QuietButton}" Click="Heading_Click" Tag="0" ToolTip="Normal text" Content="¶" MinWidth="30"/>
+                                    <Button Style="{StaticResource QuietButton}" Click="Heading_Click" Tag="1" ToolTip="Large heading" AutomationProperties.Name="Large heading" Content="H1" MinWidth="30"/>
+                                    <Button Style="{StaticResource QuietButton}" Click="Heading_Click" Tag="2" ToolTip="Heading" AutomationProperties.Name="Heading" Content="H2" MinWidth="30"/>
+                                    <Button Style="{StaticResource QuietButton}" Click="Heading_Click" Tag="3" ToolTip="Small heading" AutomationProperties.Name="Small heading" Content="H3" MinWidth="30"/>
+                                    <Button Style="{StaticResource QuietButton}" Click="Heading_Click" Tag="0" ToolTip="Normal text" AutomationProperties.Name="Normal text" Content="¶" MinWidth="30"/>
                                     <Rectangle Width="1" Height="18" Fill="{StaticResource LineBrush}" Margin="6,0"/>
-                                    <Button Style="{StaticResource QuietButton}" Click="Bullets_Click" ToolTip="Bullet list" Content="•  List" MinWidth="30"/>
-                                    <Button Style="{StaticResource QuietButton}" Click="Numbers_Click" ToolTip="Numbered list" Content="1.  List" MinWidth="30"/>
+                                    <Button Style="{StaticResource QuietButton}" Click="Bullets_Click" ToolTip="Bullet list" AutomationProperties.Name="Bullet list" Content="•  List" MinWidth="30"/>
+                                    <Button Style="{StaticResource QuietButton}" Click="Numbers_Click" ToolTip="Numbered list" AutomationProperties.Name="Numbered list" Content="1.  List" MinWidth="30"/>
                                 </StackPanel>
                             </WrapPanel>
                         </DockPanel>
                     </Border>
                     <TextBlock x:Name="FormatHint" DockPanel.Dock="Bottom" Margin="12,0,12,8" Foreground="{StaticResource MutedBrush}" FontSize="12"
                                TextWrapping="Wrap"/>
-                    <RichTextBox x:Name="Editor" IsDocumentEnabled="True" MinHeight="240" MaxHeight="560" BorderThickness="0" Padding="12,10"
+                    <TextBlock x:Name="FormatNote" DockPanel.Dock="Bottom" Margin="12,0,12,6" Foreground="{StaticResource InkBrush}" FontSize="12"
+                               TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                    <RichTextBox x:Name="Editor" IsDocumentEnabled="True" AutomationProperties.Name="Snippet text"
+                                 AutomationProperties.HelpText="The text Espanso types. Press F2 next to a chip to change it." MinHeight="240" MaxHeight="560" BorderThickness="0" Padding="12,10"
                                  Background="Transparent" Foreground="{StaticResource InkBrush}" CaretBrush="{StaticResource InkBrush}"
                                  AcceptsTab="True" AcceptsReturn="True" SpellCheck.IsEnabled="True"
                                  VerticalScrollBarVisibility="Auto" TextChanged="Editor_TextChanged"/>
@@ -101,12 +105,12 @@
 
                 <Border Grid.Column="0" Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Text="Trigger" Style="{StaticResource FieldLabel}"/>
+                        <TextBlock x:Name="TriggerLabel" Text="Trigger" Style="{StaticResource FieldLabel}"/>
                         <WrapPanel x:Name="TriggerPanel"/>
                         <TextBlock x:Name="TriggerError" Foreground="{StaticResource ErrorBrush}" Margin="0,6,0,0" TextWrapping="Wrap"
                                    Visibility="Collapsed" Text="A snippet needs at least one trigger before it can be saved."/>
                         <DockPanel Margin="0,12,0,0">
-                            <Button x:Name="AllTriggersButton" DockPanel.Dock="Right" Style="{StaticResource QuietButton}" Click="AllTriggers_Click"
+                            <Button x:Name="AllTriggersButton" DockPanel.Dock="Right" AutomationProperties.Name="Whole word settings for all snippets" Style="{StaticResource QuietButton}" Click="AllTriggers_Click"
                                     Foreground="{StaticResource AccentDarkBrush}" VerticalAlignment="Center"
                                     ToolTip="Whole word for new snippets, or on or off for all snippets at once">
                                 <TextBlock Text="All snippets…" FontSize="12.5"/>
@@ -119,8 +123,8 @@
                         <CheckBox x:Name="NewlineBox" Margin="0,8,0,0" Content="End with a line break" Checked="Newline_Changed" Unchecked="Newline_Changed"
                                   ToolTip="Adds a line break after the last line, like most multi-line Espanso snippets."/>
                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                            <TextBlock Text="Typing method" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                            <ComboBox x:Name="ModeBox" MinWidth="200" MinHeight="30" VerticalContentAlignment="Center" SelectionChanged="ModeBox_SelectionChanged">
+                            <TextBlock x:Name="ModeLabel" Text="Typing method" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <ComboBox x:Name="ModeBox" AutomationProperties.LabeledBy="{Binding ElementName=ModeLabel}" MinWidth="200" MinHeight="30" VerticalContentAlignment="Center" SelectionChanged="ModeBox_SelectionChanged">
                                 <ComboBoxItem Content="Automatic"/>
                                 <ComboBoxItem Content="Paste from clipboard"/>
                                 <ComboBoxItem Content="Type key by key"/>

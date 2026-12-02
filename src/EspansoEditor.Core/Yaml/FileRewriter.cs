@@ -4,7 +4,15 @@ using EspansoEditor.Core.Model;
 namespace EspansoEditor.Core.Yaml;
 
 /// <summary>The new file text, plus any untouched snippet that had to be rewritten as a side effect.</summary>
-public sealed record RewriteResult(string Text, IReadOnlySet<Snippet> Reemitted);
+/// <param name="Text">The new text with \n line endings (what is verified).</param>
+public sealed record RewriteResult(string Text, IReadOnlySet<Snippet> Reemitted)
+{
+    /// <summary>
+    /// The same text with the file's real line endings: untouched lines keep the ending they have on disk (even in a
+    /// file that mixes CRLF and LF), new and rewritten lines get the file's usual one. This is what is written.
+    /// </summary>
+    public string RawText { get; init; } = Text;
+}
 
 /// <summary>
 /// Produces the new text of a match file by editing only what changed: changed snippets are rewritten in place,
@@ -34,13 +42,29 @@ public static class FileRewriter
         var reemitted = new HashSet<Snippet>();
         string Emit(Snippet s, int col) => SnippetWriter.EmitItem(s, col, globalNames, forceQuoted);
 
+        // Where a "|+" block ends: blank lines there are part of its text, so nothing may be put in or taken out there.
+        var keepEnds = new HashSet<int>(f.Snippets.Concat(f.Removed)
+            .Where(s => s.EndsWithKeepBlock && s.Span != null && ReferenceEquals(s.OriginFile, f))
+            .Select(s => s.Span!.Value.End));
+
         // 1. Snippets that leave their original place in this file.
         foreach (var s in removed)
         {
             var sp = s.Span!.Value;
             var end = sp.End;
+            if (keepEnds.Contains(sp.Start))
+            {
+                // Right after a "|+" block: blank lines left behind would join its text. Take them all.
+                while (end < text.Length)
+                {
+                    var nl = text.IndexOf('\n', end);
+                    var lineEnd = nl < 0 ? text.Length : nl + 1;
+                    if (text[end..lineEnd].Trim().Length != 0) break;
+                    end = lineEnd;
+                }
+            }
             // Avoid leaving two blank lines where one was.
-            if (IsBlankLineBefore(text, sp.Start) && end < text.Length)
+            else if (IsBlankLineBefore(text, sp.Start) && end < text.Length)
             {
                 var nl = text.IndexOf('\n', end);
                 var lineEnd = nl < 0 ? text.Length : nl + 1;
@@ -60,9 +84,14 @@ public static class FileRewriter
                 edits.AddRange(small);
                 continue;
             }
-            edits.Add(new Edit(s.Span!.Value.Start, s.Span!.Value.End, Emit(s, s.Span!.Value.DashColumn)));
+            var emitted = Emit(s, s.Span!.Value.DashColumn);
+            // A "|+" snippet's span holds the blank lines after it; keep one as the gap to the next item.
+            if (s.EndsWithKeepBlock && text[s.Span!.Value.Start..s.Span!.Value.End].EndsWith("\n\n")) emitted += "\n";
+            edits.Add(new Edit(s.Span!.Value.Start, s.Span!.Value.End, emitted));
             rewritten.Add(s);
         }
+        keepEnds.ExceptWith(rewritten.Select(s => s.Span!.Value.End));
+        keepEnds.ExceptWith(removed.Select(s => s.Span!.Value.End));
 
         // 3. New or moved-in snippets, inserted at the end of their group.
         var inserts = f.Snippets.Where(s => s.Span == null || !ReferenceEquals(s.OriginFile, f) || removed.Contains(s)).ToList();
@@ -133,6 +162,13 @@ public static class FileRewriter
             foreach (var (anchor, sb) in byAnchor)
             {
                 var insert = sb.ToString();
+                if (keepEnds.Contains(anchor))
+                {
+                    // Right after an untouched "|+" block: a blank line in front would become part of its text, so
+                    // the gap goes after the new items instead.
+                    insert = insert.TrimStart('\n');
+                    if (f.BlankLineBetweenItems && anchor < text.Length && !insert.EndsWith("\n\n")) insert += "\n";
+                }
                 if (anchor == text.Length && text.Length > 0 && !text.EndsWith('\n'))
                     insert = EndOfFileInsert(f, text, staying, rewritten, reemitted, edits, globalNames, forceQuoted) + insert;
                 edits.Add(new Edit(anchor, anchor, insert));
@@ -150,13 +186,59 @@ public static class FileRewriter
                 throw new InvalidOperationException("Internal error: overlapping edits in " + f.RelativePath);
         }
 
-        var result = new StringBuilder(text);
-        foreach (var e in ordered)
+        var newText = Apply(text, ordered, x => x);
+        return new RewriteResult(newText, reemitted) { RawText = ApplyToRaw(f, text, ordered, newText) };
+    }
+
+    /// <summary>
+    /// Builds the new text in one pass from the front (edits come sorted from the end and do not overlap), so even
+    /// thousands of edits in a big file stay fast. Offsets are mapped by <paramref name="offset"/>.
+    /// </summary>
+    private static string Apply(string source, List<Edit> descending, Func<int, int> offset, string newline = "\n")
+    {
+        var sb = new StringBuilder(source.Length + 256);
+        var pos = 0;
+        for (var i = descending.Count - 1; i >= 0; i--)
         {
-            result.Remove(e.Start, e.End - e.Start);
-            result.Insert(e.Start, e.Text);
+            var e = descending[i];
+            var start = offset(e.Start);
+            var end = offset(e.End);
+            sb.Append(source, pos, start - pos);
+            sb.Append(newline == "\n" ? e.Text : e.Text.Replace("\n", newline));
+            pos = end;
         }
-        return new RewriteResult(result.ToString(), reemitted);
+        sb.Append(source, pos, source.Length - pos);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Applies the same edits to the text as it is on disk, so every untouched byte (line endings included) stays as
+    /// it was. New text gets the file's usual line ending.
+    /// </summary>
+    private static string ApplyToRaw(MatchFile f, string text, List<Edit> ordered, string newText)
+    {
+        var raw = f.RawText;
+        if (raw == null || !raw.Contains('\r')) return f.Newline == "\n" ? newText : newText.Replace("\n", f.Newline);
+
+        // Offsets in the \n text of the line breaks that are \r\n on disk.
+        var crlf = new List<int>();
+        for (int r = 0, n = 0; r < raw.Length; r++, n++)
+        {
+            if (raw[r] == '\r' && r + 1 < raw.Length && raw[r + 1] == '\n')
+            {
+                crlf.Add(n);
+                r++;
+            }
+        }
+        int RawOffset(int o)
+        {
+            var i = crlf.BinarySearch(o);
+            return o + (i >= 0 ? i : ~i); // the \r of a break at exactly o comes after o
+        }
+
+        var rawResult = Apply(raw, ordered, RawOffset, f.Newline);
+        // Belt and braces: the bytes written must say exactly what was verified.
+        return rawResult.Replace("\r\n", "\n") == newText ? rawResult : newText.Replace("\n", f.Newline);
     }
 
     /// <summary>

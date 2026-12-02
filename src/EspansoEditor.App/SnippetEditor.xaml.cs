@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using EspansoEditor.Core.Model;
 using EspansoEditor.Core.Text;
 using EspansoEditor.Core.Validation;
@@ -41,17 +42,41 @@ public partial class SnippetEditor : UserControl
 {
     private static readonly Regex NameRegex = new(@"^\w+$");
 
+    /// <summary>How long typing has to pause before the snippet and the preview are brought up to date.</summary>
+    private static readonly TimeSpan SyncDelay = TimeSpan.FromMilliseconds(250);
+
     private readonly IEditorHost _host;
+    private readonly DispatcherTimer _syncTimer;
+    private readonly string _clipboardSource = Guid.NewGuid().ToString("N");
+    private readonly List<(char Mark, CoreRun Chip)> _pastedChips = new();
+
+    /// <summary>
+    /// Every stand-in character a paste has used, with its chip. WPF keeps the paste and the chip swap as two undo
+    /// steps, so one Ctrl+Z can bring a stand-in back; reading the body turns any such character into its chip
+    /// again, so a stand-in is never saved as text.
+    /// </summary>
+    private readonly Dictionary<char, CoreRun> _issuedMarks = new();
     private bool _loading;
+    private bool _bodyPending, _labelPending;
     private TextBox? _newTriggerBox;
+    private MenuItem? _changeChipItem;
 
     public SnippetEditor(Snippet snippet, IEditorHost host)
     {
         InitializeComponent();
         Snippet = snippet;
         _host = host;
+        _syncTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = SyncDelay };
+        _syncTimer.Tick += (_, _) =>
+        {
+            _syncTimer.Stop();
+            if (_bodyPending || _labelPending || _pastedChips.Count > 0) Changed();
+        };
         DataObject.AddPastingHandler(Editor, OnPaste);
+        DataObject.AddCopyingHandler(Editor, OnCopying);
         CommandManager.AddPreviewExecutedHandler(Editor, OnEditorCommand);
+        Editor.PreviewKeyDown += Editor_PreviewKeyDown;
+        Editor.ContextMenu = BuildEditorMenu();
         LoadFromModel();
     }
 
@@ -66,9 +91,14 @@ public partial class SnippetEditor : UserControl
 
     public void LoadFromModel()
     {
+        // Text typed but not yet taken over is dropped: the model is what is shown now.
+        _syncTimer.Stop();
+        _bodyPending = _labelPending = false;
+        _pastedChips.Clear();
         _loading = true;
         try
         {
+            ShowFormatNote(null);
             DescriptionBox.Text = Snippet.Label;
             FillLocations();
             var endsWithNewline = EndsWithNewline(Snippet.Body);
@@ -256,12 +286,56 @@ public partial class SnippetEditor : UserControl
             PreviewText.Inlines.Add(new WpfRun("(nothing yet)") { Foreground = Res("MutedBrush"), FontStyle = FontStyles.Italic });
     }
 
+    /// <summary>
+    /// Takes over what was typed and not yet in the snippet (the text and the description are taken over a moment
+    /// after typing stops) and anything typed in the new trigger box but not confirmed with Enter. The main window
+    /// calls this before saving, closing, changing folder and checking for unsaved changes. Raises the usual change
+    /// notification when something was taken over.
+    /// </summary>
+    public void CommitPending()
+    {
+        if (_loading || Snippet.IsReadOnly) return;
+        if (_bodyPending || _labelPending || _pastedChips.Count > 0) Changed();
+        CommitNewTrigger();
+    }
+
+    /// <summary>Puts pending text into the snippet, without raising a change.</summary>
+    private void SyncModel()
+    {
+        _syncTimer.Stop();
+        if (_loading || Snippet.IsReadOnly)
+        {
+            _bodyPending = _labelPending = false;
+            return;
+        }
+        if (_pastedChips.Count > 0) ReplacePastedChips();
+        if (_bodyPending)
+        {
+            _syncTimer.Stop();
+            _bodyPending = false;
+            Snippet.Body = ReadBody();
+        }
+        if (_labelPending)
+        {
+            _labelPending = false;
+            Snippet.Label = DescriptionBox.Text;
+        }
+    }
+
     private void Changed()
     {
         if (_loading) return;
+        SyncModel();
         Snippet.IsDirty = true;
         RefreshDerived();
         _host.SnippetChanged(Snippet);
+    }
+
+    /// <summary>The text changed: the snippet and the preview follow once typing pauses.</summary>
+    private void ScheduleSync()
+    {
+        _syncTimer.Stop();
+        _syncTimer.Start();
     }
 
     private bool IsRich => Snippet.Format != SnippetFormat.Plain;
@@ -274,7 +348,35 @@ public partial class SnippetEditor : UserControl
             ? RichText.ToMarkdown(DocumentConverter.FromRichDocument(Editor.Document), escape: IsHtml)
             : DocumentConverter.FromDocument(Editor.Document);
         if (NewlineBox.IsChecked == true) runs.Add(CoreRun.Literal("\n"));
-        return BodyText.Normalize(runs);
+        return BodyText.Normalize(RestoreStandIns(runs));
+    }
+
+    /// <summary>Turns stand-in characters left in the text (see <see cref="_issuedMarks"/>) back into their chips.</summary>
+    private List<CoreRun> RestoreStandIns(List<CoreRun> runs)
+    {
+        if (_issuedMarks.Count == 0) return runs;
+        var result = new List<CoreRun>(runs.Count);
+        foreach (var r in runs)
+        {
+            if (r.Kind != RunKind.Text || r.Text.IndexOfAny(_issuedMarks.Keys.ToArray()) < 0)
+            {
+                result.Add(r);
+                continue;
+            }
+            var sb = new System.Text.StringBuilder();
+            foreach (var c in r.Text)
+            {
+                if (_issuedMarks.TryGetValue(c, out var chip))
+                {
+                    if (sb.Length > 0) result.Add(CoreRun.Literal(sb.ToString()));
+                    sb.Clear();
+                    result.Add(chip);
+                }
+                else sb.Append(c);
+            }
+            if (sb.Length > 0) result.Add(CoreRun.Literal(sb.ToString()));
+        }
+        return result;
     }
 
     // ---------- events ----------
@@ -282,15 +384,15 @@ public partial class SnippetEditor : UserControl
     private void Editor_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_loading || Snippet.IsReadOnly) return;
-        Snippet.Body = ReadBody();
-        Changed();
+        _bodyPending = true;
+        ScheduleSync();
     }
 
     private void DescriptionBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (_loading || Snippet.IsReadOnly) return;
-        Snippet.Label = DescriptionBox.Text;
-        Changed();
+        _labelPending = true;
+        ScheduleSync();
     }
 
     private void Option_Changed(object sender, RoutedEventArgs e)
@@ -304,7 +406,7 @@ public partial class SnippetEditor : UserControl
     private void Newline_Changed(object sender, RoutedEventArgs e)
     {
         if (_loading || Snippet.IsReadOnly) return;
-        Snippet.Body = ReadBody();
+        _bodyPending = true;
         Changed();
     }
 
@@ -333,7 +435,7 @@ public partial class SnippetEditor : UserControl
         {
             SnippetFormat.Jira => "Saved as Markdown text: **bold**, * bullets, ### headings, `code`. Jira Cloud turns it into formatting. Chips are filled in when it runs.",
             SnippetFormat.Html => "Pasted as formatted text (Espanso html:). Keeps its formatting in Jira, Outlook, Word and most web editors; plain-text boxes get the text only.",
-            _ => "Text Espanso types. Coloured chips are filled in when it runs; double-click a chip to change it.",
+            _ => "Text Espanso types. Coloured chips are filled in when it runs; double-click a chip, or press F2 next to it, to change it.",
         };
         PreviewLabel.Text = Snippet.Format == SnippetFormat.Html ? "Espanso will paste (formatting not shown here)" : "Espanso will type";
     }
@@ -344,6 +446,8 @@ public partial class SnippetEditor : UserControl
         var target = (SnippetFormat)FormatBox.SelectedIndex;
         if (target == Snippet.Format) return;
         var newline = NewlineBox.IsChecked == true;
+        SyncModel();
+        string? note = null;
 
         _loading = true;
         try
@@ -353,7 +457,7 @@ public partial class SnippetEditor : UserControl
                 // Plain to formatted: Markdown already in the text (and "• " bullets) become formatting.
                 var markdown = BulletsToMarkdown(ReadBody());
                 Snippet.Format = target;
-                Snippet.Body = IsHtml ? RichText.ToMarkdown(RichText.ParseMarkdown(markdown), escape: true) : markdown;
+                Snippet.Body = IsHtml ? ForHtml(RichText.ToMarkdown(RichText.ParseMarkdown(markdown), escape: true), out note) : markdown;
                 Editor.Document = DocumentConverter.ToRichDocument(Snippet.Body, newline, Ctx, IsHtml);
             }
             else if (target == SnippetFormat.Plain)
@@ -364,9 +468,16 @@ public partial class SnippetEditor : UserControl
                 Snippet.Format = target;
                 Editor.Document = DocumentConverter.ToDocument(Snippet.Body, newline, Ctx);
             }
+            else if (target == SnippetFormat.Html)
+            {
+                // Jira to HTML: the editor then shows what HTML will paste (nested lists flattened, numbers from 1).
+                Snippet.Format = target;
+                Snippet.Body = ForHtml(ReadBody(), out note);
+                Editor.Document = DocumentConverter.ToRichDocument(Snippet.Body, newline, Ctx, escaped: true);
+            }
             else
             {
-                // Jira <-> HTML: the document stays; the text is written again in the new format's style.
+                // HTML to Jira: the document stays; the text is written again in Markdown.
                 Snippet.Format = target;
                 Snippet.Body = ReadBody();
             }
@@ -376,7 +487,23 @@ public partial class SnippetEditor : UserControl
             _loading = false;
         }
         UpdateFormatUi();
+        ShowFormatNote(note);
         Changed();
+    }
+
+    /// <summary>The body in the form HTML keeps, with a note when that changed something the user can see.</summary>
+    private static List<CoreRun> ForHtml(List<CoreRun> escapedBody, out string? note)
+    {
+        note = RichText.HtmlChanges(escapedBody)
+            ? "Changed for HTML, which cannot hold nested lists or tabs: lists are now one level, numbering starts at 1 and tabs are spaces. This is what will be pasted."
+            : null;
+        return RichText.CanonicalForHtml(escapedBody);
+    }
+
+    private void ShowFormatNote(string? note)
+    {
+        FormatNote.Text = note ?? "";
+        FormatNote.Visibility = note == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>Lines that start with "• " (how plain text shows bullets) become Markdown bullets again.</summary>
@@ -424,6 +551,11 @@ public partial class SnippetEditor : UserControl
             e.Handled = true;
             return;
         }
+        // A heading made into a list item loses its heading look (size and bold), so it is not saved as "* **Title**".
+        if (c == EditingCommands.ToggleBullets || c == EditingCommands.ToggleNumbering)
+        {
+            foreach (var p in SelectedParagraphs().ToList()) DocumentConverter.ClearHeading(p);
+        }
         // Shift+Enter would make a line that belongs to no list or heading; make it a normal new line.
         if (c == EditingCommands.EnterLineBreak && IsRich)
         {
@@ -435,7 +567,7 @@ public partial class SnippetEditor : UserControl
     private void SyncBody()
     {
         if (_loading || Snippet.IsReadOnly) return;
-        Snippet.Body = ReadBody();
+        _bodyPending = true;
         Changed();
         Editor.Focus();
     }
@@ -577,12 +709,15 @@ public partial class SnippetEditor : UserControl
             }
         };
         var add = new Button { Content = "Add", Margin = new Thickness(0, 0, 6, 6) };
+        AutomationProperties.SetName(add, "Add trigger");
         add.Click += (_, _) => AddTrigger();
         TriggerPanel.Children.Add(_newTriggerBox);
         TriggerPanel.Children.Add(add);
     }
 
-    private void AddTrigger()
+    private void AddTrigger() => AddTrigger(focus: true);
+
+    private void AddTrigger(bool focus)
     {
         var t = (_newTriggerBox?.Text ?? "").Trim();
         if (t.Length == 0) return;
@@ -590,7 +725,14 @@ public partial class SnippetEditor : UserControl
         BuildTriggers();
         Changed();
         _host.TriggersChanged(Snippet);
-        _newTriggerBox?.Focus();
+        if (focus) _newTriggerBox?.Focus();
+    }
+
+    /// <summary>A trigger typed in the box but not confirmed with Enter is added (the same as pressing Enter).</summary>
+    private void CommitNewTrigger()
+    {
+        if (Snippet.IsReadOnly || _newTriggerBox == null || _newTriggerBox.Text.Trim().Length == 0) return;
+        AddTrigger(focus: false);
     }
 
     // ---------- chips ----------
@@ -657,7 +799,7 @@ public partial class SnippetEditor : UserControl
         // TextChanged normally fires; make sure the model is in step either way.
         if (!_loading)
         {
-            Snippet.Body = ReadBody();
+            _bodyPending = true;
             Changed();
         }
     }
@@ -678,9 +820,58 @@ public partial class SnippetEditor : UserControl
         if (chip.Parent is InlineUIContainer container)
         {
             container.Child = DocumentConverter.MakeChip(updated, Ctx);
-            Snippet.Body = ReadBody();
+            _bodyPending = true;
             Changed();
         }
+    }
+
+    // ---------- chips from the keyboard ----------
+
+    /// <summary>The chip right next to the cursor (the one before it first), or the one chip selected.</summary>
+    private FrameworkElement? ChipAtCaret()
+    {
+        var sel = Editor.Selection;
+        var chips = DocumentConverter.Chips(Editor.Document).Where(c => c.Parent is InlineUIContainer).ToList();
+        if (!sel.IsEmpty)
+        {
+            var inside = chips.Where(c => c.Parent is InlineUIContainer ic
+                                          && sel.Start.CompareTo(ic.ElementStart) <= 0 && sel.End.CompareTo(ic.ElementEnd) >= 0).ToList();
+            return inside.Count == 1 ? inside[0] : null;
+        }
+        var caret = Editor.CaretPosition;
+        static bool Touch(TextPointer a, TextPointer b) =>
+            a.CompareTo(b) <= 0 ? new TextRange(a, b).Text.Length == 0 : new TextRange(b, a).Text.Length == 0;
+        return chips.FirstOrDefault(c => Touch(((InlineUIContainer)c.Parent).ElementEnd, caret))
+               ?? chips.FirstOrDefault(c => Touch(caret, ((InlineUIContainer)c.Parent).ElementStart));
+    }
+
+    private void EditChipAtCaret()
+    {
+        if (Snippet.IsReadOnly) return;
+        if (ChipAtCaret() is { Tag: CoreRun run } chip && DocumentConverter.CanEdit(run)) EditChip(chip);
+    }
+
+    private void Editor_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F2 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            EditChipAtCaret();
+            e.Handled = true;
+        }
+    }
+
+    private ContextMenu BuildEditorMenu()
+    {
+        var menu = new ContextMenu();
+        foreach (var command in new[] { ApplicationCommands.Cut, ApplicationCommands.Copy, ApplicationCommands.Paste })
+            menu.Items.Add(new MenuItem { Command = command, CommandTarget = Editor });
+        menu.Items.Add(new Separator());
+        _changeChipItem = new MenuItem { Header = "Change chip…", InputGestureText = "F2" };
+        _changeChipItem.Click += (_, _) => EditChipAtCaret();
+        menu.Items.Add(_changeChipItem);
+        menu.Opened += (_, _) =>
+            _changeChipItem.IsEnabled = !Snippet.IsReadOnly && ChipAtCaret() is { Tag: CoreRun run } && DocumentConverter.CanEdit(run);
+        return menu;
     }
 
     /// <summary>After a save, chips pick up the variable names that were written, so later saves keep them.</summary>
@@ -743,10 +934,67 @@ public partial class SnippetEditor : UserControl
         return name == null ? null : CoreRun.Global(name.Trim());
     }
 
-    // ---------- paste as plain text ----------
+    // ---------- copy and paste ----------
 
-    private static void OnPaste(object sender, DataObjectPastingEventArgs e)
+    /// <summary>Copy, cut and drag keep the chips in a private clipboard format next to the plain text.</summary>
+    private void OnCopying(object sender, DataObjectCopyingEventArgs e)
     {
+        var runs = DocumentConverter.RangeRuns(Editor.Selection);
+        if (!runs.Any(r => r.IsChip)) return;
+        try
+        {
+            e.DataObject.SetData(DocumentConverter.ClipboardFormat, DocumentConverter.SerializeRuns(runs, _clipboardSource));
+        }
+        catch (Exception)
+        {
+            // The copy still works as plain text.
+        }
+    }
+
+    /// <summary>
+    /// Pastes and drops arrive as plain text (no formatting from other programs). Text copied in this editor keeps
+    /// its chips: each chip is pasted as a stand-in character and turned back into the chip right after.
+    /// </summary>
+    private void OnPaste(object sender, DataObjectPastingEventArgs e)
+    {
+        if (e.DataObject.GetDataPresent(DocumentConverter.ClipboardFormat)
+            && e.DataObject.GetData(DocumentConverter.ClipboardFormat) is string json
+            && DocumentConverter.DeserializeRuns(json) is { } copied
+            && !Snippet.IsReadOnly)
+        {
+            var used = new TextRange(Editor.Document.ContentStart, Editor.Document.ContentEnd).Text
+                       + BodyText.LiteralText(copied.Runs);
+            var sb = new System.Text.StringBuilder();
+            var next = 0xE000;
+            foreach (var r in copied.Runs)
+            {
+                if (r.Kind == RunKind.Text)
+                {
+                    sb.Append(r.Text.Replace("\n", Environment.NewLine));
+                    continue;
+                }
+                while (next <= 0xF8FF && (used.Contains((char)next) || _pastedChips.Any(p => p.Mark == (char)next))) next++;
+                if (next > 0xF8FF) break;
+                var mark = (char)next++;
+                // A variable name is kept only inside the same snippet, where it still means the same thing.
+                var chip = copied.Source == _clipboardSource ? r : r.WithVarName(null);
+                _pastedChips.Add((mark, chip));
+                _issuedMarks[mark] = chip;
+                sb.Append(mark);
+            }
+            var data = new DataObject();
+            data.SetData(DataFormats.UnicodeText, sb.ToString());
+            e.DataObject = data;
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() =>
+            {
+                if (_pastedChips.Count == 0) return;
+                ReplacePastedChips();
+                _bodyPending = true;
+                ScheduleSync();
+            }));
+            return;
+        }
+
         var text = e.DataObject.GetData(DataFormats.UnicodeText) as string ?? e.DataObject.GetData(DataFormats.Text) as string;
         if (text == null)
         {
@@ -756,6 +1004,50 @@ public partial class SnippetEditor : UserControl
         var plain = new DataObject();
         plain.SetData(DataFormats.UnicodeText, text);
         e.DataObject = plain;
+    }
+
+    /// <summary>Turns the stand-in characters of a paste back into chips, with the style of the text around them.</summary>
+    private void ReplacePastedChips()
+    {
+        var pending = _pastedChips.ToList();
+        _pastedChips.Clear();
+        Editor.BeginChange();
+        try
+        {
+            foreach (var (mark, chip) in pending)
+            {
+                var at = FindChar(Editor.Document.ContentStart, mark);
+                if (at == null) continue;
+                var run = at.Parent as TextElement;
+                var range = new TextRange(at, at.GetPositionAtOffset(1));
+                range.Text = "";
+                var container = new InlineUIContainer(DocumentConverter.MakeChip(chip, Ctx), range.Start.GetInsertionPosition(LogicalDirection.Forward))
+                {
+                    BaselineAlignment = BaselineAlignment.Center,
+                };
+                if (run != null)
+                {
+                    container.FontWeight = run.FontWeight;
+                    container.FontStyle = run.FontStyle;
+                    if (DocumentConverter.IsMono(run.FontFamily)) DocumentConverter.SetCode(container, true);
+                }
+            }
+        }
+        finally
+        {
+            Editor.EndChange();
+        }
+    }
+
+    private static TextPointer? FindChar(TextPointer start, char c)
+    {
+        for (var p = start; p != null; p = p.GetNextContextPosition(LogicalDirection.Forward))
+        {
+            if (p.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.Text) continue;
+            var i = p.GetTextInRun(LogicalDirection.Forward).IndexOf(c);
+            if (i >= 0) return p.GetPositionAtOffset(i);
+        }
+        return null;
     }
 
     private Brush Res(string key) => (Brush)FindResource(key);

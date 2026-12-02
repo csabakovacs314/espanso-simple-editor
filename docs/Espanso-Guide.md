@@ -63,6 +63,7 @@ _Mockup: pick the Espanso folder once; it opens by itself next time._
 
 * [Download EspansoSimpleEditor.exe](../dist/small/EspansoSimpleEditor.exe) (under 1 MB). Put it in any folder and run it.
 * It needs the free [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) once: on that page pick ".NET Desktop Runtime", Windows x64. If the app does not start, this is the reason.
+* No admin rights to install that? [Download the portable version](../dist/EspansoSimpleEditor-portable.zip) instead: about 57 MB, .NET built in. Unzip it anywhere and run EspansoSimpleEditor-portable.exe, nothing to install.
 * The file is not code-signed yet, so Windows may warn: choose "Keep" in the browser, then "More info", "Run anyway".
 * Or build it from source with `BUILD.bat`, which needs the **.NET 10 SDK**.
 

@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.1.9 (2026-12-02)
+
+A review of the whole code found about 30 problems; all are fixed, each with a test where the code can be tested. 246 tests (109 before). A second independent review then checked the fixes with about 60,000 random edits and saves: no lost or changed snippet; the four small issues it found are fixed too.
+
+**Saving your files**
+- Editing a snippet no longer reorders its variables. Espanso works them out in the listed order, so a PowerShell variable that reads an earlier one now still sees it. The save check now notices a reordering.
+- One broken or locked file no longer stops the whole folder from loading; that file opens read-only with the reason.
+- HTML snippets keep their own markup when another field is edited, and an edited body keeps the file's `<p>` paragraphs.
+- Saves are flushed to disk before files are swapped (safe against a power cut), and a file held by OneDrive or antivirus is retried before giving up.
+- Backups: only the app's own backup folders are ever cleaned, the backup just made is never deleted, and backups are kept for at least 7 days plus the oldest copy of each file. Folder names are now in UTC (they end in Z).
+- Edits that could never be saved now work: a comment like `# --- old ---` inside a snippet, a new snippet after a `|+` block, literal `{{` in the text. Literal `\{\{` is refused with an explanation, because Espanso cannot type it.
+- Untouched lines keep their own line endings in files with mixed endings. `replace: null` opens as empty text instead of the word "null".
+- A save never crashes the app: it reports honestly whether nothing or part was written.
+- Big folders save fast again (a whole-word change on 10,000 snippets: about 1 s, was 6.7 s).
+- snipconv `resave` refuses to write over its input and only writes when its check passes.
+- Espanso commands start the real cmd.exe from the Windows folder, so a planted espanso.bat next to the exe cannot run. A hung command is stopped with all its child processes, and output already received is kept.
+
+**Formatted text**
+- Bold inside italic, bold next to punctuation or inside a word, and bold or italic ending in a space now save correctly in Jira and HTML snippets (no more stray `**`). Old damaged Jira text heals on the next save.
+- HTML: a bold first word like "1. Install" and lines starting with spaces no longer turn into lists; extra spaces and tabs keep their width when pasted.
+- Copy, cut and drag keep {{date}} and other chips inside the editor. F2 or the right-click menu changes a chip.
+- Switching to HTML shows what HTML will really paste (nested lists flattened, with a note).
+- Hand-written HTML that the editor cannot show faithfully now opens read-only instead of being changed.
+- Numbered lists renumber after deleting or moving items; making a heading a list removes the heading look.
+- New warning: clipboard or PowerShell output in an HTML snippet loses its line breaks.
+- Undo right after pasting chips can no longer leave hidden placeholder characters in the saved text.
+- Typing stays fast with big snippets and many tabs (checks run 200 to 250 ms after you stop typing). Text typed in the "new trigger" box is kept even if you did not press Enter.
+
+**The window**
+- A new snippet made after "Change folder" or a reload goes into the open folder (it could vanish before).
+- Windows sign-out, restart or update with unsaved changes asks first.
+- The window always fits the screen and reopens at its last size and position.
+- Arrow keys in the library only move; click or Enter opens.
+- After a partial save (one file held by OneDrive or antivirus), the next Ctrl+S simply saves the rest, without a false "changed on disk" question.
+- A file that ends without a line break after a block with `word: true` above it can now get new snippets.
+- The window can be closed while a folder is still loading (only a running save makes it wait).
+- Load and save run in the background with a busy note; a failed reload keeps the current folder open; Reload Espanso cannot run twice at once; error messages no longer repeat endlessly.
+- Screen readers get proper names for the library, buttons and boxes; high contrast mode uses the Windows colours.
+
+**Packages**
+- BUILD.bat now makes three packages and a zip of each: small (needs the .NET 10 Desktop Runtime), with-dotnet (small exe plus Microsoft's .NET installer and Start.bat, which installs .NET once if missing), and portable (a folder with `EspansoSimpleEditor-portable.exe`, .NET built in, nothing to install; its DLLs sit next to it so nothing is unpacked into %TEMP%, which some company PCs block).
+- The guides offer the portable version for colleagues without admin rights.
+
 ## 0.1.8 (2026-10-09)
 
 - **Guides: download link.** Both guides now link to `dist\small\EspansoSimpleEditor.exe` instead of "ask Csaba". Published with confluence-publisher 0.1.1 or later, the exe is attached to the page and colleagues download it from there.

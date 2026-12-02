@@ -1,4 +1,6 @@
+using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -174,13 +176,14 @@ public static class DocumentConverter
 
         void AddParagraph(Paragraph p, BlockKind kind, string marker, string indent)
         {
+            var headingLook = HeadingKind(p.FontSize) != BlockKind.Line;
             if (kind == BlockKind.Line) kind = HeadingKind(p.FontSize);
-            var heading = kind is BlockKind.Heading1 or BlockKind.Heading2 or BlockKind.Heading3;
             var current = new RichBlock { Kind = kind, Marker = marker, Indent = indent };
             blocks.Add(current);
 
-            // A heading is bold by itself; inside it only bold set on the text (Ctrl+B) counts.
-            bool Bold(TextElement e) => heading ? HasOwnBold(e, p) : IsBold(e);
+            // A heading is bold by itself; inside it only bold set on the text (Ctrl+B) counts. The same goes for a
+            // heading that was made a list item, so its heading look is not saved as "* **Title**".
+            bool Bold(TextElement e) => headingLook ? HasOwnBold(e, p) : IsBold(e);
 
             void Inlines(InlineCollection inlines)
             {
@@ -220,21 +223,24 @@ public static class DocumentConverter
                     var kind = numbered ? BlockKind.Numbered : BlockKind.Bullet;
                     var n = Math.Max(1, l.StartIndex) - 1;
                     string? lastIndent = null, lastMarker = null;
+                    // A list written "1." on every line keeps that style; otherwise numbers follow the position, so
+                    // deleting or moving an item never leaves "2. b / 3. c" behind.
+                    var tags = l.ListItems.Select(i => i.Tag).OfType<ItemTag>().Where(t => t.Kind == kind && t.Depth == depth).ToList();
+                    var allOnes = numbered && tags.Count >= 2 && tags.All(t => t.Marker == "1.");
                     foreach (var item in l.ListItems)
                     {
-                        // An item loaded from the file keeps its own marker and indent ("1." twice, "-" or "*",
-                        // 4-space nesting) unless it was moved to another list; a new item follows the one before it.
+                        // An item loaded from the file keeps its own marker and indent ("-" or "*", 4-space nesting)
+                        // unless it was moved to another list; a new item follows the one before it.
+                        n++;
                         string marker, indent;
                         if (item.Tag is ItemTag t && t.Kind == kind && t.Depth == depth)
                         {
-                            marker = t.Marker;
+                            marker = !numbered || t.Marker == n + "." || (allOnes && t.Marker == "1.") ? t.Marker : n + ".";
                             indent = t.Indent;
-                            if (numbered && int.TryParse(t.Marker.TrimEnd('.'), out var num)) n = num;
                         }
                         else
                         {
-                            n++;
-                            marker = numbered ? n + "." : lastMarker ?? l.Tag as string ?? "*";
+                            marker = numbered ? (allOnes ? "1." : n + ".") : lastMarker ?? l.Tag as string ?? "*";
                             indent = lastIndent ?? new string(' ', depth * 2);
                         }
                         lastIndent = indent;
@@ -416,9 +422,10 @@ public static class DocumentConverter
             Margin = new Thickness(1, 0, 1, 0),
             Tag = run,
             Cursor = Cursors.Hand,
-            ToolTip = Describe(run) + (ctx.OnEdit != null && run.Kind != RunKind.Cursor ? "\nDouble-click to change." : ""),
+            ToolTip = Describe(run) + (ctx.OnEdit != null && CanEdit(run) ? "\nDouble-click, or press F2 with the cursor next to it, to change." : ""),
             Focusable = false,
         };
+        AutomationProperties.SetName(chip, Preview.ChipKind(run) + " chip: " + Describe(run));
         if (ctx.OnEdit != null)
         {
             chip.MouseLeftButtonDown += (_, e) =>
@@ -433,6 +440,9 @@ public static class DocumentConverter
         return chip;
     }
 
+    /// <summary>Chips with something to change (a date format, a question, a command...).</summary>
+    public static bool CanEdit(CoreRun r) => r.Kind is RunKind.Date or RunKind.Field or RunKind.Shell or RunKind.Random or RunKind.GlobalVar;
+
     public static string Describe(CoreRun r) => r.Kind switch
     {
         RunKind.Date => $"Date and time, format {r.Format}",
@@ -446,4 +456,77 @@ public static class DocumentConverter
     };
 
     private static Brush Res(string key) => (Brush)Application.Current.FindResource(key);
+
+    // ---------- copy and paste with chips ----------
+
+    /// <summary>Clipboard format holding copied text with its chips, so a paste inside the editor keeps them.</summary>
+    public const string ClipboardFormat = "EspansoSimpleEditor.Runs.1";
+
+    /// <summary>The text and chips in a range, lines separated by "\n".</summary>
+    public static List<CoreRun> RangeRuns(TextRange range)
+    {
+        var result = new List<CoreRun>();
+        var p = range.Start;
+        var end = range.End;
+        for (var guard = 0; p != null && p.CompareTo(end) < 0 && guard < 1_000_000; guard++)
+        {
+            switch (p.GetPointerContext(LogicalDirection.Forward))
+            {
+                case TextPointerContext.Text:
+                    var text = p.GetTextInRun(LogicalDirection.Forward);
+                    var length = (int)Math.Min(text.Length, p.GetOffsetToPosition(end));
+                    if (length <= 0) return BodyText.Normalize(result);
+                    result.Add(CoreRun.Literal(text[..length]));
+                    p = p.GetPositionAtOffset(length);
+                    continue;
+                case TextPointerContext.ElementStart:
+                    var element = p.GetAdjacentElement(LogicalDirection.Forward);
+                    if (element is InlineUIContainer { Child: FrameworkElement { Tag: CoreRun chip } } c)
+                    {
+                        result.Add(chip);
+                        p = c.ElementEnd;
+                        continue;
+                    }
+                    if (element is LineBreak) result.Add(CoreRun.Literal("\n"));
+                    break;
+                case TextPointerContext.ElementEnd:
+                    if (p.GetAdjacentElement(LogicalDirection.Forward) is Paragraph) result.Add(CoreRun.Literal("\n"));
+                    break;
+            }
+            p = p.GetNextContextPosition(LogicalDirection.Forward);
+        }
+        return BodyText.Normalize(result);
+    }
+
+    private sealed record ClipRun(RunKind Kind, string Text, string? Format, string? Command, string? ShellName, string[] Choices, string? VarName);
+
+    private sealed record ClipPayload(string Source, List<ClipRun> Runs);
+
+    public static string SerializeRuns(IEnumerable<CoreRun> runs, string source) => JsonSerializer.Serialize(new ClipPayload(source,
+        runs.Select(r => new ClipRun(r.Kind, r.Text, r.Format, r.Command, r.ShellName, r.Choices.ToArray(), r.VarName)).ToList()));
+
+    /// <summary>Reads copied runs back; null when the data is not ours or damaged.</summary>
+    public static (List<CoreRun> Runs, string Source)? DeserializeRuns(string json)
+    {
+        try
+        {
+            var payload = JsonSerializer.Deserialize<ClipPayload>(json);
+            if (payload?.Runs == null) return null;
+            var runs = payload.Runs.Select(c => new CoreRun
+            {
+                Kind = c.Kind,
+                Text = c.Text ?? "",
+                Format = c.Format,
+                Command = c.Command,
+                ShellName = c.ShellName,
+                Choices = c.Choices ?? Array.Empty<string>(),
+                VarName = c.VarName,
+            }).ToList();
+            return (runs, payload.Source ?? "");
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 }

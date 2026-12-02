@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 
 namespace EspansoEditor.Core.Espanso;
 
@@ -33,35 +34,10 @@ public static class EspansoCli
         CliResult result;
         try
         {
-            var psi = OperatingSystem.IsWindows()
-                ? new ProcessStartInfo("cmd.exe", "/d /c espanso " + arguments)
-                : new ProcessStartInfo("espanso", arguments);
-            psi.UseShellExecute = false;
-            psi.CreateNoWindow = true;
-            psi.RedirectStandardOutput = capture;
-            psi.RedirectStandardError = capture;
-            using var p = Process.Start(psi);
-            if (p == null)
-            {
-                result = new CliResult(false, -1, "");
-            }
-            else
-            {
-                var stdout = capture ? p.StandardOutput.ReadToEndAsync() : Task.FromResult("");
-                var stderr = capture ? p.StandardError.ReadToEndAsync() : Task.FromResult("");
-                if (!p.WaitForExit(timeoutMs))
-                {
-                    // Only stop the command wrapper; never the Espanso processes it may have started.
-                    try { p.Kill(entireProcessTree: false); } catch { /* already gone */ }
-                    result = new CliResult(true, -1, "timed out");
-                }
-                else
-                {
-                    // A child that inherited the pipe can keep it open after the command itself exits; do not wait for it forever.
-                    var output = Task.WhenAll(stdout, stderr).Wait(2000) ? (stdout.Result + "\n" + stderr.Result).Trim() : "";
-                    result = new CliResult(true, p.ExitCode, output);
-                }
-            }
+            var psi = StartInfo(arguments, OperatingSystem.IsWindows(), Environment.SystemDirectory);
+            // On a timeout the whole tree is stopped (cmd.exe and the espanso it started), except for restart: that
+            // one starts the new Espanso, which must keep running.
+            result = RunProcess(psi, timeoutMs, capture, killTree: capture);
         }
         catch (Exception ex)
         {
@@ -69,6 +45,89 @@ public static class EspansoCli
         }
         Log?.Invoke($"espanso {arguments} -> started={result.Started} exit={result.ExitCode} output={Shorten(result.Output)}");
         return result;
+    }
+
+    /// <summary>
+    /// How espanso is started. On Windows through cmd.exe (espanso is a .cmd/.exe on PATH), named by its full path
+    /// and started in the system folder, with NoDefaultCurrentDirectoryInExePath set: a program called cmd.exe,
+    /// espanso.exe or espanso.bat placed next to this editor, or in whatever folder it was started from, can then
+    /// never be run instead of the real one.
+    /// </summary>
+    internal static ProcessStartInfo StartInfo(string arguments, bool windows, string systemDir, string? redirectTo = null)
+    {
+        ProcessStartInfo psi;
+        if (windows)
+        {
+            var command = "/d /c espanso " + arguments + (redirectTo != null ? $" > \"{redirectTo}\" 2>&1" : "");
+            psi = new ProcessStartInfo(Path.Combine(systemDir, "cmd.exe"), command) { WorkingDirectory = systemDir };
+            psi.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        }
+        else
+        {
+            psi = new ProcessStartInfo("espanso", arguments);
+        }
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        return psi;
+    }
+
+    /// <summary>
+    /// Runs a process and collects its output as it arrives. When the process ends but a child it started still holds
+    /// the output open, what was already received is kept. On a timeout the partial output is kept too, followed by
+    /// "timed out".
+    /// </summary>
+    internal static CliResult RunProcess(ProcessStartInfo psi, int timeoutMs, bool capture, bool killTree)
+    {
+        psi.RedirectStandardOutput = capture;
+        psi.RedirectStandardError = capture;
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
+        using var outDone = new ManualResetEventSlim(!capture);
+        using var errDone = new ManualResetEventSlim(!capture);
+
+        using var p = new Process { StartInfo = psi };
+        if (capture)
+        {
+            p.OutputDataReceived += (_, e) =>
+            {
+                if (e.Data == null) outDone.Set();
+                else lock (stdout) stdout.AppendLine(e.Data);
+            };
+            p.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data == null) errDone.Set();
+                else lock (stderr) stderr.AppendLine(e.Data);
+            };
+        }
+        if (!p.Start()) return new CliResult(false, -1, "");
+        if (capture)
+        {
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+        }
+
+        string Collected()
+        {
+            string o, e;
+            lock (stdout) o = stdout.ToString();
+            lock (stderr) e = stderr.ToString();
+            return (o + "\n" + e).Trim();
+        }
+
+        if (!p.WaitForExit(timeoutMs))
+        {
+            try { p.Kill(entireProcessTree: killTree); } catch { /* already gone */ }
+            // Give the readers a moment to hand over what had already arrived.
+            outDone.Wait(500);
+            errDone.Wait(500);
+            var partial = Collected();
+            return new CliResult(true, -1, partial.Length > 0 ? partial + "\ntimed out" : "timed out");
+        }
+        // A child that inherited the pipe can keep it open after the command itself exits; do not wait for it forever,
+        // but keep everything received so far.
+        outDone.Wait(2000);
+        errDone.Wait(2000);
+        return new CliResult(true, p.ExitCode, Collected());
     }
 
     /// <summary>
@@ -81,16 +140,12 @@ public static class EspansoCli
         var tmp = Path.Combine(Path.GetTempPath(), "ese-espanso-" + Guid.NewGuid().ToString("N") + ".txt");
         try
         {
-            var psi = new ProcessStartInfo("cmd.exe", $"/d /c espanso {arguments} > \"{tmp}\" 2>&1")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
+            var psi = StartInfo(arguments, windows: true, Environment.SystemDirectory, redirectTo: tmp);
             using var p = Process.Start(psi);
             if (p == null) return "";
             if (!p.WaitForExit(timeoutMs))
             {
-                try { p.Kill(entireProcessTree: false); } catch { /* already gone */ }
+                try { p.Kill(entireProcessTree: true); } catch { /* already gone */ }
             }
             var text = File.Exists(tmp) ? File.ReadAllText(tmp).Trim() : "";
             Log?.Invoke($"espanso {arguments} (to file) -> output={Shorten(text)}");
@@ -213,7 +268,7 @@ public static class EspansoCli
         if (output.Contains("not running", StringComparison.OrdinalIgnoreCase) || exitCode == ServiceNotRunning)
             return new EspansoStatus(EspansoState.NotRunning, "espanso status says it is not running.");
         if (exitCode == ServiceSuccess) return new EspansoStatus(EspansoState.Running, "espanso status says it is running.");
-        if (exitCode == -1 && output == "timed out") return new EspansoStatus(EspansoState.Unknown, "espanso status did not answer in time.");
+        if (exitCode == -1 && output.EndsWith("timed out", StringComparison.Ordinal)) return new EspansoStatus(EspansoState.Unknown, "espanso status did not answer in time.");
         return new EspansoStatus(EspansoState.Unknown, $"espanso status ended with code {exitCode}.");
     }
 

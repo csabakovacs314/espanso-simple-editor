@@ -177,7 +177,9 @@ public sealed class ReviewRegressionTests : IDisposable
         var options = new SaveOptions { BackupRoot = Path.Combine(_root, "bk"), OverwriteChangedFiles = true };
         var failed = SaveService.Save(cfg, options);
         Assert.False(failed.Success);
-        Assert.True(a1.IsMoved);              // the editor still knows the move is pending
+        // b.yml was written and taken over at once (0.1.9); a.yml still has to drop a1, and the editor knows it.
+        Assert.Contains(a.Removed, r => r.Triggers.Contains(":a1"));
+        Assert.Same(b, a1.File);
         Assert.Contains(":a1", File.ReadAllText(b.FullPath));
 
         Directory.Delete(a.FullPath);
